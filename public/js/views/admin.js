@@ -1,6 +1,6 @@
 import { api, state } from '../api.js';
-import { rerender } from '../app.js';
-import { confirmDialog, esc, fileToDataUrl, modal, timeAgo, toast } from '../ui.js';
+let rerender;
+import { confirmDialog, esc, fileToDataUrl, modal, timeAgo, toast, withPending } from '../ui.js';
 import { dashShell, fmtBytes, fmtUptime, navItem, panelTitle } from '../dash.js';
 import { renderMarkdown } from '../md.js';
 
@@ -15,7 +15,8 @@ const TABS = [
   ['system', '系统状态', '🩺'],
 ];
 
-export async function render(root, { query }) {
+export async function render(root, { query, rerender: refreshRoute, onCleanup }) {
+  rerender = refreshRoute;
   const tab = TABS.some(([k]) => k === query.tab) ? query.tab : 'overview';
   const sub = {
     overview: '平台运营、账号与素材库统一管理',
@@ -37,7 +38,7 @@ export async function render(root, { query }) {
   else if (tab === 'users') await users(body);
   else if (tab === 'classes') await classes(body);
   else if (tab === 'assignments') await assignments(body);
-  else if (tab === 'assets') await assets(body);
+  else if (tab === 'assets') await assets(body, onCleanup);
   else if (tab === 'settings') await settings(body);
   else await system(body);
 }
@@ -96,12 +97,14 @@ async function overview(body) {
 /* ---------------- 用户 ---------------- */
 async function users(body) {
   const [list, classes] = await Promise.all([api('/admin/users'), api('/classes')]);
+  let currentRows = list;
+  let refreshSeq = 0;
   const roleLabel = { admin: '管理员', teacher: '教师', student: '学生' };
 
   body.innerHTML = `<div class="panel">
     <div class="row wrap" style="margin-bottom:14px;gap:8px">
-      <input id="u-q" placeholder="搜索昵称 / 用户名" style="max-width:240px" />
-      <select id="u-role" style="max-width:140px"><option value="">全部角色</option><option value="student">学生</option><option value="teacher">教师</option><option value="admin">管理员</option></select>
+      <input id="u-q" placeholder="搜索昵称 / 用户名" aria-label="搜索用户" style="max-width:240px" />
+      <select id="u-role" aria-label="按角色筛选" style="max-width:140px"><option value="">全部角色</option><option value="student">学生</option><option value="teacher">教师</option><option value="admin">管理员</option></select>
       <div class="grow"></div>
       <button class="btn primary" id="u-new">＋ 新建用户</button>
     </div>
@@ -109,6 +112,7 @@ async function users(body) {
   </div>`;
 
   const paint = (rows) => {
+    currentRows = rows;
     body.querySelector('#u-table').innerHTML = rows.length
       ? `<table class="table">
       <thead><tr><th>用户</th><th>角色</th><th>班级</th><th>状态</th><th>注册</th><th></th></tr></thead>
@@ -130,32 +134,37 @@ async function users(body) {
       : '<div class="empty"><div class="icon">🔍</div><h3>没有匹配的用户</h3></div>';
 
     body.querySelectorAll('[data-toggle]').forEach((b) =>
-      b.addEventListener('click', async () => {
-        await api('/admin/users/' + b.dataset.toggle, { method: 'PATCH', body: { status: b.dataset.status === '1' ? 0 : 1 } });
-        refresh();
-      })
+      b.addEventListener('click', () => withPending(b, async () => {
+        try {
+          await api('/admin/users/' + b.dataset.toggle, { method: 'PATCH', body: { status: b.dataset.status === '1' ? 0 : 1 } });
+          await refresh();
+        } catch (e) {
+          toast(e.message, 'err');
+        }
+      }, '处理中…'))
     );
     body.querySelectorAll('[data-del]').forEach((b) =>
-      b.addEventListener('click', async () => {
+      b.addEventListener('click', () => withPending(b, async () => {
         if (!(await confirmDialog('删除该用户？其作品与评论不会被自动清理。'))) return;
         try {
           await api('/admin/users/' + b.dataset.del, { method: 'DELETE' });
           toast('已删除', 'ok');
-          refresh();
+          await refresh();
         } catch (e) {
           toast(e.message, 'err');
         }
-      })
+      }, '删除中…'))
     );
     body.querySelectorAll('[data-edit]').forEach((b) =>
       b.addEventListener('click', () => {
-        const u = list.find((x) => x.id === Number(b.dataset.edit));
+        const u = currentRows.find((x) => x.id === Number(b.dataset.edit));
+        if (!u) return toast('这份名单已更新，请刷新后再试', 'err');
         const m = modal({
           title: '编辑用户：' + u.nickname,
-          body: `<div class="field"><label>昵称</label><input id="e-nick" value="${esc(u.nickname)}" /></div>
-            <div class="field"><label>角色</label><select id="e-role">${['student', 'teacher', 'admin'].map((r) => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${roleLabel[r]}</option>`).join('')}</select></div>
-            <div class="field"><label>班级</label><select id="e-class"><option value="">未分班</option>${classes.map((c) => `<option value="${c.id}" ${u.class_id === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div>
-            <div class="field"><label>重置密码（留空不改）</label><input id="e-pwd" placeholder="至少 6 位" /></div>`,
+          body: `<div class="field"><label for="e-nick">昵称</label><input id="e-nick" value="${esc(u.nickname)}" /></div>
+            <div class="field"><label for="e-role">角色</label><select id="e-role">${['student', 'teacher', 'admin'].map((r) => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${roleLabel[r]}</option>`).join('')}</select></div>
+            <div class="field"><label for="e-class">班级</label><select id="e-class"><option value="">未分班</option>${classes.map((c) => `<option value="${c.id}" ${u.class_id === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div>
+            <div class="field"><label for="e-pwd">重置密码（留空不改）</label><input id="e-pwd" placeholder="至少 6 位" /></div>`,
           onOk: async (mask) => {
             await api('/admin/users/' + u.id, {
               method: 'PATCH',
@@ -177,12 +186,16 @@ async function users(body) {
   };
 
   const refresh = async () => {
+    const seq = ++refreshSeq;
     const q = body.querySelector('#u-q').value.trim();
     const role = body.querySelector('#u-role').value;
     const params = new URLSearchParams();
     if (q) params.set('q', q);
     if (role) params.set('role', role);
-    paint(await api('/admin/users?' + params));
+    try {
+      const rows = await api('/admin/users?' + params);
+      if (seq === refreshSeq) paint(rows);
+    } catch (e) { toast(e.message, 'err'); }
   };
 
   paint(list);
@@ -192,12 +205,12 @@ async function users(body) {
   body.querySelector('#u-new').addEventListener('click', () => {
     modal({
       title: '新建用户',
-      body: `<div class="field"><label>用户名</label><input id="n-user" placeholder="3-20 位字母数字下划线" /></div>
-        <div class="field"><label>昵称</label><input id="n-nick" placeholder="展示名称" /></div>
-        <div class="field"><label>初始密码</label><input id="n-pwd" value="123456" /></div>
+      body: `<div class="field"><label for="n-user">用户名</label><input id="n-user" placeholder="3-20 位字母数字下划线" /></div>
+        <div class="field"><label for="n-nick">昵称</label><input id="n-nick" placeholder="展示名称" /></div>
+        <div class="field"><label for="n-pwd">初始密码</label><input id="n-pwd" value="123456" /></div>
         <div class="form-row">
-          <div class="field"><label>角色</label><select id="n-role"><option value="student">学生</option><option value="teacher">教师</option><option value="admin">管理员</option></select></div>
-          <div class="field"><label>班级</label><select id="n-class"><option value="">未分班</option>${classes.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></div>
+          <div class="field"><label for="n-role">角色</label><select id="n-role"><option value="student">学生</option><option value="teacher">教师</option><option value="admin">管理员</option></select></div>
+          <div class="field"><label for="n-class">班级</label><select id="n-class"><option value="">未分班</option>${classes.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></div>
         </div>`,
       onOk: async (mask) => {
         await api('/admin/users', {
@@ -224,9 +237,9 @@ async function classes(body) {
   body.innerHTML = `<div class="split-2">
     <div class="panel">
       ${panelTitle('新建班级')}
-      <div class="field"><label>班级名称</label><input id="c-name" maxlength="40" placeholder="例如：Scratch 入门 A 班" /></div>
-      <div class="field"><label>班级码</label><input id="c-code" maxlength="12" placeholder="留空自动生成" /></div>
-      <div class="field"><label>班主任</label><select id="c-teacher"><option value="">未指定</option>${teachers
+      <div class="field"><label for="c-name">班级名称</label><input id="c-name" maxlength="40" placeholder="例如：Scratch 入门 A 班" /></div>
+      <div class="field"><label for="c-code">班级码</label><input id="c-code" maxlength="12" placeholder="留空自动生成" /></div>
+      <div class="field"><label for="c-teacher">班主任</label><select id="c-teacher"><option value="">未指定</option>${teachers
         .map((t) => `<option value="${t.id}">${esc(t.nickname)}</option>`)
         .join('')}</select></div>
       <button class="btn primary block" id="c-create">创建</button>
@@ -247,7 +260,7 @@ async function classes(body) {
     </div>
   </div>`;
 
-  body.querySelector('#c-create').addEventListener('click', async () => {
+  body.querySelector('#c-create').addEventListener('click', (e) => withPending(e.currentTarget, async () => {
     const name = body.querySelector('#c-name').value.trim();
     if (!name) return toast('请填写班级名称', 'err');
     try {
@@ -260,14 +273,16 @@ async function classes(body) {
     } catch (e) {
       toast(e.message, 'err');
     }
-  });
+  }, '创建中…'));
 
   body.querySelectorAll('[data-del]').forEach((b) =>
-    b.addEventListener('click', async () => {
+    b.addEventListener('click', () => withPending(b, async () => {
       if (!(await confirmDialog('删除班级？学生将变为未分班状态。'))) return;
-      await api('/classes/' + b.dataset.del, { method: 'DELETE' });
-      rerender();
-    })
+      try {
+        await api('/classes/' + b.dataset.del, { method: 'DELETE' });
+        rerender();
+      } catch (e) { toast(e.message, 'err'); }
+    }, '删除中…'))
   );
 
   body.querySelectorAll('[data-students]').forEach((b) =>
@@ -335,7 +350,7 @@ async function assignments(body) {
   );
 
   body.querySelectorAll('[data-del]').forEach((b) =>
-    b.addEventListener('click', async () => {
+    b.addEventListener('click', () => withPending(b, async () => {
       if (!(await confirmDialog('删除这份作业？学生的提交记录也会一并删除。'))) return;
       try {
         await api('/assignments/' + b.dataset.del, { method: 'DELETE' });
@@ -344,7 +359,7 @@ async function assignments(body) {
       } catch (e) {
         toast(e.message, 'err');
       }
-    })
+    }, '删除中…'))
   );
 }
 
@@ -377,8 +392,16 @@ async function audioMeta(file) {
   }
 }
 
-async function assets(body) {
+async function assets(body, onCleanup) {
   let kind = 'sprite';
+  let listSeq = 0;
+  let alive = true;
+  let mirrorTimer = null;
+  onCleanup?.(() => {
+    alive = false;
+    listSeq++;
+    clearTimeout(mirrorTimer);
+  });
   body.innerHTML = `<div class="panel">
     <div class="row wrap asset-toolbar" style="margin-bottom:6px">
       <span class="tiny muted" style="font-weight:700">上传到</span>
@@ -434,63 +457,87 @@ async function assets(body) {
   };
 
   const loadList = async () => {
-    const list = await api('/assets?kind=' + kind);
-    body.querySelector('#asset-list').innerHTML = list.length
-      ? `<div class="asset-grid">${list
-          .map(
-            (a) => `<div class="asset-card">
-          ${thumbOf(a)}
-          <div class="info">
-            <div class="row" style="gap:6px"><b style="font-size:12.5px" class="grow">${esc(a.name)}</b><button class="icon-btn" data-del="${a.id}" title="删除素材">✕</button></div>
-            <div class="tiny muted">${esc(metaOf(a))}</div>
-          </div>
-        </div>`
-          )
-          .join('')}</div>`
-      : `<div class="empty"><div class="icon">${ASSET_KINDS[kind].icon}</div><h3>${ASSET_KINDS[kind].lib}暂为空</h3><div>上传后会自动出现在 Scratch 的${ASSET_KINDS[kind].lib}中</div></div>`;
+    const seq = ++listSeq;
+    const wanted = kind;
+    try {
+      const list = await api('/assets?kind=' + wanted);
+      if (!alive || seq !== listSeq || wanted !== kind) return;
+      const meta = ASSET_KINDS[wanted];
+      body.querySelector('#asset-list').innerHTML = list.length
+        ? `<div class="asset-grid">${list
+            .map(
+              (a) => `<div class="asset-card">
+            ${thumbOf(a)}
+            <div class="info">
+              <div class="row" style="gap:6px"><b style="font-size:12.5px" class="grow">${esc(a.name)}</b><button class="icon-btn" data-del="${a.id}" title="删除素材">✕</button></div>
+              <div class="tiny muted">${esc(metaOf(a))}</div>
+            </div>
+          </div>`
+            )
+            .join('')}</div>`
+        : `<div class="empty"><div class="icon">${meta.icon}</div><h3>${meta.lib}暂为空</h3><div>上传后会自动出现在 Scratch 的${meta.lib}中</div></div>`;
 
-    body.querySelectorAll('[data-del]').forEach((b) =>
-      b.addEventListener('click', async () => {
-        if (!(await confirmDialog('删除该素材？已使用它的作品区不会受影响。'))) return;
-        await api('/assets/' + b.dataset.del, { method: 'DELETE' });
-        toast('已删除', 'ok');
-        loadList();
-      })
-    );
-  };
-
-  const uploadFiles = async (files) => {
-    const meta = ASSET_KINDS[kind];
-    const accepted = files.filter((f) =>
-      kind === 'sound' ? /^audio\//.test(f.type) || /\.(wav|mp3)$/i.test(f.name) : /^image\//.test(f.type)
-    );
-    if (!accepted.length) return toast(`请选择${meta.hint}格式的${meta.label}文件`, 'err');
-    let ok = 0;
-    for (const file of accepted) {
-      if (file.size > 8 * 1024 * 1024) {
-        toast(`${file.name} 超过 8MB，已跳过`, 'err');
-        continue;
-      }
-      const dataUrl = await fileToDataUrl(file);
-      const extra = kind === 'sound' ? await audioMeta(file) : {};
-      try {
-        await api('/assets', {
-          method: 'POST',
-          body: {
-            kind,
-            name: file.name.replace(/\.[^.]+$/, '').slice(0, 20) || meta.label,
-            dataUrl,
-            tags: '管理员上传',
-            ...extra,
-          },
-        });
-        ok++;
-      } catch (e) {
-        toast(`${file.name}：${e.message}`, 'err');
+      body.querySelectorAll('[data-del]').forEach((b) =>
+        b.addEventListener('click', () => withPending(b, async () => {
+          if (!(await confirmDialog('删除该素材？已使用它的作品区不会受影响。'))) return;
+          try {
+            await api('/assets/' + b.dataset.del, { method: 'DELETE' });
+            toast('已删除', 'ok');
+            await loadList();
+          } catch (e) { toast(e.message, 'err'); }
+        }, '删除中…'))
+      );
+    } catch (e) {
+      if (alive && seq === listSeq) {
+        body.querySelector('#asset-list').innerHTML = `<div class="empty"><div class="icon">⚠</div><h3>素材没有加载出来</h3><div>${esc(e.message)}</div><button class="btn ghost sm" id="asset-retry">重新加载</button></div>`;
+        body.querySelector('#asset-retry')?.addEventListener('click', loadList);
       }
     }
+  };
+
+  let uploading = false;
+  const uploadFiles = async (files) => {
+    if (uploading) return toast('素材正在上传，请稍等片刻', 'err');
+    const uploadKind = kind;
+    const meta = ASSET_KINDS[uploadKind];
+    const accepted = files.filter((f) =>
+      uploadKind === 'sound' ? /^audio\//.test(f.type) || /\.(wav|mp3)$/i.test(f.name) : /^image\//.test(f.type)
+    );
+    if (!accepted.length) return toast(`请选择${meta.hint}格式的${meta.label}文件`, 'err');
+    uploading = true;
+    const drop = body.querySelector('#drop');
+    drop?.setAttribute('aria-busy', 'true');
+    let ok = 0;
+    try {
+      for (const file of accepted) {
+        if (file.size > 8 * 1024 * 1024) {
+          toast(`${file.name} 超过 8MB，已跳过`, 'err');
+          continue;
+        }
+        const dataUrl = await fileToDataUrl(file);
+        const extra = uploadKind === 'sound' ? await audioMeta(file) : {};
+        try {
+          await api('/assets', {
+            method: 'POST',
+            body: {
+              kind: uploadKind,
+              name: file.name.replace(/\.[^.]+$/, '').slice(0, 20) || meta.label,
+              dataUrl,
+              tags: '管理员上传',
+              ...extra,
+            },
+          });
+          ok++;
+        } catch (e) {
+          toast(`${file.name}：${e.message}`, 'err');
+        }
+      }
+    } finally {
+      uploading = false;
+      drop?.removeAttribute('aria-busy');
+    }
     if (ok) toast(`已上传 ${ok} 个${meta.label}到${meta.lib}`, 'ok');
-    loadList();
+    if (alive && uploadKind === kind) loadList();
   };
 
   const drop = body.querySelector('#drop');
@@ -525,7 +572,7 @@ async function assets(body) {
 
   const mirrorText = body.querySelector('#mirror-text');
   const mirrorBtn = body.querySelector('#mirror-sync');
-  let mirrorTimer = null;
+  let mirrorSeq = 0;
 
   const paintMirror = (s) => {
     const total = s.total || 0;
@@ -543,24 +590,28 @@ async function assets(body) {
       mirrorBtn.disabled = false;
       mirrorBtn.textContent = '同步官方素材';
       clearTimeout(mirrorTimer);
+      mirrorTimer = null;
     }
   };
 
   const loadMirror = async () => {
+    const seq = ++mirrorSeq;
     try {
-      paintMirror(await api('/scratch/mirror'));
+      const s = await api('/scratch/mirror');
+      if (alive && seq === mirrorSeq) paintMirror(s);
     } catch {
-      mirrorText.textContent = '状态读取失败';
+      if (alive) mirrorText.textContent = '状态读取失败';
     }
   };
 
-  mirrorBtn.addEventListener('click', async () => {
+  mirrorBtn.addEventListener('click', () => withPending(mirrorBtn, async () => {
     try {
-      paintMirror(await api('/scratch/mirror/sync', { method: 'POST' }));
+      const s = await api('/scratch/mirror/sync', { method: 'POST' });
+      if (alive) paintMirror(s);
     } catch (e) {
       toast(e.message, 'err');
     }
-  });
+  }, '启动中…'));
 
   paintZone();
   await loadList();
@@ -572,23 +623,23 @@ async function settings(body) {
   const s = await api('/admin/settings');
   body.innerHTML = `<div class="panel" style="max-width:660px">
     ${panelTitle('站点设置')}
-    <div class="field"><label>站点名称</label><input id="s-name" value="${esc(s.site_name || '')}" /></div>
-    <div class="field"><label>首页标语</label><input id="s-slogan" value="${esc(s.site_slogan || '')}" /></div>
-    <div class="field"><label>开放注册</label>
+    <div class="field"><label for="s-name">站点名称</label><input id="s-name" value="${esc(s.site_name || '')}" /></div>
+    <div class="field"><label for="s-slogan">首页标语</label><input id="s-slogan" value="${esc(s.site_slogan || '')}" /></div>
+    <div class="field"><label for="s-register">开放注册</label>
       <select id="s-register"><option value="1" ${s.allow_register !== '0' ? 'selected' : ''}>允许任何人注册</option><option value="0" ${s.allow_register === '0' ? 'selected' : ''}>关闭注册（仅管理员建号）</option></select>
     </div>
-    <div class="field"><label>学生安装第三方库</label>
+    <div class="field"><label for="s-pip">学生安装第三方库</label>
       <select id="s-pip"><option value="1" ${s.allow_pip !== '0' ? 'selected' : ''}>允许</option><option value="0" ${s.allow_pip === '0' ? 'selected' : ''}>禁止</option></select>
       <div class="help">Python 运行环境为服务端共享 venv，pip 安装真实生效</div>
     </div>
-    <div class="field"><label>pip 镜像源</label><input id="s-index" value="${esc(s.pip_index || '')}" /></div>
+    <div class="field"><label for="s-index">pip 镜像源</label><input id="s-index" value="${esc(s.pip_index || '')}" /></div>
     <button class="btn primary" id="s-save">保存设置</button>
     <div class="tiny muted" style="margin-top:18px;line-height:1.8">
       提示：修改后会立即对全站生效。站点名称会显示在浏览器标题和页头。
     </div>
   </div>`;
 
-  body.querySelector('#s-save').addEventListener('click', async () => {
+  body.querySelector('#s-save').addEventListener('click', (e) => withPending(e.currentTarget, async () => {
     try {
       await api('/admin/settings', {
         method: 'PATCH',
@@ -607,7 +658,7 @@ async function settings(body) {
     } catch (e) {
       toast(e.message, 'err');
     }
-  });
+  }, '保存中…'));
 }
 
 /* ---------------- 系统状态 ---------------- */
@@ -632,10 +683,10 @@ async function system(body) {
       ${panelTitle('这个版本做了哪些优化')}
       <div class="md-body">
         <ul>
-          <li><b>数据库</b>：单文件 SQLite + WAL，18 条覆盖索引，SQL 语句编译结果复用（不再每次 prepare）。</li>
+          <li><b>数据库</b>：单文件 SQLite + WAL，21 条覆盖索引，SQL 语句编译结果复用（不再每次 prepare）。</li>
           <li><b>写入</b>：浏览量在内存累加、每 5 秒合并成一次事务，磁盘 fsync 次数下降两个数量级。</li>
           <li><b>读取</b>：站点统计缓存 20 秒、素材库 JSON 缓存到素材变更、鉴权用户缓存 10 秒。</li>
-          <li><b>传输</b>：静态资源带 ETag（命中返回 304），JS/CSS 自动 gzip，首屏体积约为原来的 1/4。</li>
+          <li><b>传输</b>：静态资源带 ETag（命中返回 304），大文件预压缩 sidecar，首屏传输体积约为原来的 1/14。</li>
           <li><b>进程</b>：优雅退出（先落库再关库）、长连接复用，避免响应式状态下反复建连。</li>
         </ul>
         <p class="muted">当前进程 RSS ${fmtBytes(s.memory.rss)}，其中堆使用 ${fmtBytes(s.memory.heapUsed)}；SQLite 页缓存在进程外，不占 V8 堆。</p>

@@ -12,11 +12,11 @@
     document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
   })();
 </script>
-<meta name="theme-color" content="#f4f9ff" />
-<title>CodeCamp · 少儿编程乐园</title>
-<meta name="description" content="拖积木、写代码，做出自己的小作品：Scratch + Python 少儿编程学习乐园" />
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='%2379b2ff'/><stop offset='1' stop-color='%233f7dfb'/></linearGradient></defs><rect width='100' height='100' rx='26' fill='url(%23g)'/><text x='48' y='70' font-size='48' font-weight='800' text-anchor='middle' fill='white' font-family='system-ui'>C</text><circle cx='79' cy='23' r='9' fill='%23ffbf2f'/></svg>" />
-<link rel="preload" href="/assets/fonts/ZCOOLKuaiLe-Regular.ttf" as="font" type="font/ttf" crossorigin />
+<meta name="theme-color" content="#f3efdf" />
+<title>CodeCamp · 纸上编程探险</title>
+<meta name="description" content="沿着探险地图，用 Scratch 积木和 Python 代码创造自己的作品" />
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect x='5' y='5' width='90' height='90' rx='18' fill='%23f2bd45' stroke='%230c5d57' stroke-width='6'/><path d='M25 67L42 26L53 52L64 38L79 67Z' fill='%23167d73'/><path d='M69 15V43M69 16H88L81 26L88 35H69' fill='%23d95f49' stroke='%230c5d57' stroke-width='3'/></svg>" />
+<link rel="preload" href="/assets/fonts/ZCOOLKuaiLe-Regular.woff2" as="font" type="font/woff2" crossorigin />
 <link rel="stylesheet" href="/css/app.css" />
 </head>
 <body>
@@ -26,23 +26,23 @@
       <span></span><span></span><span></span>
     </button>
     <a class="brand" href="#/">
-      <span class="logo" aria-hidden="true">🚀</span>
+      <span class="logo" aria-hidden="true">⚑</span>
       <span class="brand-text">
         <span id="site-name" class="brand-name">CodeCamp</span>
-        <span class="brand-sub">小小创造家</span>
+        <span class="brand-sub">纸上编程探险</span>
       </span>
     </a>
     <nav class="nav" id="nav">
-      <a href="#/" data-nav="/">🏠 首页</a>
-      <a href="#/explore" data-nav="/explore">🌈 作品乐园</a>
-      <a href="#/explore?type=scratch" data-nav="/explore?type=scratch">🧩 积木编程</a>
-      <a href="#/explore?type=python" data-nav="/explore?type=python">🐍 代码编程</a>
+      <a href="#/" data-nav="/">营地首页</a>
+      <a href="#/explore" data-nav="/explore">作品地图</a>
+      <a href="#/explore?type=scratch" data-nav="/explore?type=scratch">积木营地</a>
+      <a href="#/explore?type=python" data-nav="/explore?type=python">代码小桥</a>
       <div class="nav-search">
-        <input id="global-search-m" type="search" placeholder="🔍 搜索作品、作者…" enterkeyhint="search" />
+        <input id="global-search-m" type="search" placeholder="🔍 搜索作品、作者…" aria-label="搜索作品或作者" enterkeyhint="search" />
       </div>
     </nav>
     <div class="spacer"></div>
-    <div class="searchbox"><input id="global-search" type="text" placeholder="🔍 搜索作品…" /></div>
+    <div class="searchbox"><input id="global-search" type="text" placeholder="🔍 搜索作品…" aria-label="搜索作品" /></div>
     <div id="theme-slot"></div>
     <a class="btn primary sm" href="/studio/scratch.html" id="btn-create">✨ 开始创作</a>
     <div id="user-area"></div>
@@ -51,6 +51,7 @@
 <div class="nav-scrim" id="nav-scrim"></div>
 <main id="view"></main>
 <footer class="site-foot"><span id="site-ver"></span></footer>
+<div id="offline-banner" class="offline-banner" role="status" hidden>现在没有网络，已经填写的内容会留在本页，联网后可以继续。</div>
 <div id="toasts"></div>
 <script type="module" src="/js/app.js"></script>
 </body>

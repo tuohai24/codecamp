@@ -1,5 +1,5 @@
 import { api, loadMe, setToken, state } from '../api.js';
-import { esc, toast } from '../ui.js';
+import { esc, toast, withPending } from '../ui.js';
 
 export async function render(root, { query }) {
   let mode = query.mode === 'register' ? 'register' : 'login';
@@ -10,9 +10,9 @@ export async function render(root, { query }) {
     <div class="auth-wrap">
       <div class="auth-card">
         <div class="row" style="gap:10px;margin-bottom:16px">
-          <div class="logo" style="width:38px;height:38px;border-radius:10px;display:grid;place-items:center;background:var(--ink);color:var(--ink-text);font-weight:700">🚀</div>
+          <div class="logo" style="width:38px;height:38px;border-radius:10px;display:grid;place-items:center;background:var(--sun);color:var(--brand-d);font-weight:700">⚑</div>
           <div>
-            <h1>${mode === 'login' ? '欢迎回来！' : '加入编程乐园'}</h1>
+            <h1>${mode === 'login' ? '欢迎回到探险营地' : '领取探险通行证'}</h1>
             <div class="tip" style="margin:0">${esc(site.name || 'CodeCamp 少儿编程学堂')}</div>
           </div>
         </div>
@@ -26,7 +26,7 @@ export async function render(root, { query }) {
           <label for="password">密码</label>
           <input id="password" type="password" placeholder="${mode === 'register' ? '至少 6 位' : '请输入密码'}" autocomplete="${mode === 'register' ? 'new-password' : 'current-password'}" />
         </div>
-        <button class="btn primary lg" id="submit" style="width:100%">${mode === 'login' ? '登录' : '注册并登录'}</button>
+        <button class="btn primary lg" id="submit" style="width:100%">${mode === 'login' ? '进入营地' : '收好通行证，出发'}</button>
 
         <div class="center muted tiny" style="margin-top:16px">
           ${mode === 'login' ? (site.allowRegister === false ? '' : `还没有账号？<a href="#/login?mode=register" class="auth-link">立即注册</a>`) : `已有账号？<a href="#/login" class="auth-link">去登录</a>`}
@@ -71,13 +71,14 @@ export async function render(root, { query }) {
         submit.disabled = false;
       }
     };
-    submit.addEventListener('click', doSubmit);
-    root.querySelectorAll('input').forEach((i) => i.addEventListener('keydown', (e) => e.key === 'Enter' && doSubmit()));
+    const trySubmit = () => withPending(submit, doSubmit, mode === 'login' ? '进入中…' : '领取中…');
+    submit.addEventListener('click', trySubmit);
+    root.querySelectorAll('input').forEach((i) => i.addEventListener('keydown', (e) => e.key === 'Enter' && trySubmit()));
     root.querySelectorAll('[data-acc]').forEach((b) =>
       b.addEventListener('click', () => {
         root.querySelector('#username').value = b.dataset.acc;
         root.querySelector('#password').value = '123456';
-        doSubmit();
+        trySubmit();
       })
     );
   }

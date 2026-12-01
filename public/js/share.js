@@ -1,6 +1,6 @@
 /* 作品分享：创建分享链接、挑选分享页上的常用按键 */
 import { api } from './api.js';
-import { esc, modal, toast } from './ui.js';
+import { confirmDialog, esc, modal, toast, withPending } from './ui.js';
 
 export const SHARE_BUTTONS = [
   { key: 'run', icon: '▶', label: '立即运行', desc: '一键播放作品' },
@@ -9,7 +9,7 @@ export const SHARE_BUTTONS = [
   { key: 'remix', icon: '🎬', label: '一起改编', desc: '复制到自己账号' },
   { key: 'download', icon: '⬇', label: '下载作品', desc: '保存 sb3 / 源码' },
   { key: 'fullscreen', icon: '⛶', label: '全屏试玩', desc: '沉浸式播放' },
-  { key: 'explore', icon: '🏠', label: '作品社区', desc: '看更多作品' },
+  { key: 'explore', icon: '⌂', label: '作品地图', desc: '看更多作品' },
   { key: 'author', icon: '👤', label: '作者主页', desc: 'TA 的其他作品' },
 ];
 
@@ -105,7 +105,7 @@ export async function openShareDialog(projectId) {
         </div>
         <div id="share-main" ${share ? '' : 'hidden'}>
           <div class="field">
-            <label>分享链接</label>
+            <label for="share-url">分享链接</label>
             <div class="copy-row">
               <input id="share-url" readonly value="${share ? esc(shareUrl(share.token)) : ''}" />
               <button class="btn primary sm" id="share-copy">复制</button>
@@ -113,15 +113,15 @@ export async function openShareDialog(projectId) {
             <div class="help">链接长期有效，随时可以回到这里修改页面按钮。</div>
           </div>
           <div class="field">
-            <label>页面标题（可选）</label>
+            <label for="share-title">页面标题（可选）</label>
             <input id="share-title" maxlength="60" placeholder="默认使用作品标题" value="${esc(title)}" />
           </div>
           <div class="field">
-            <label>给同学的话（可选）</label>
+            <label for="share-note">给同学的话（可选）</label>
             <textarea id="share-note" maxlength="300" style="min-height:64px" placeholder="例如：用方向键控制小猫，走出迷宫试试看！">${esc(note)}</textarea>
           </div>
           <div class="field">
-            <label>分享页上的常用按键 <span class="tiny muted">最多选 6 个</span></label>
+            <span class="label">分享页上的常用按键</span> <span class="tiny muted">最多选 6 个</span>
             <div class="btn-picker" id="share-picker">${pickerHtml()}</div>
           </div>
           <div class="share-actions">
@@ -177,30 +177,26 @@ export async function openShareDialog(projectId) {
 
   const create = async () => {
     const btn = $('#share-create');
-    btn.disabled = true;
-    btn.textContent = '生成中…';
-    try {
-      const res = await api(`/projects/${projectId}/share`, {
-        method: 'POST',
-        body: { buttons: selected, note, title },
-      });
-      fillShare(res.share);
-      toast('分享链接已生成', 'ok');
-    } catch (e) {
-      toast(e.message, 'err');
-      btn.disabled = false;
-      btn.textContent = '🔗 生成分享链接';
-    }
+    await withPending(btn, async () => {
+      try {
+        const res = await api(`/projects/${projectId}/share`, {
+          method: 'POST',
+          body: { buttons: selected, note, title },
+        });
+        fillShare(res.share);
+        toast('分享链接已生成', 'ok');
+      } catch (e) {
+        toast(e.message, 'err');
+      }
+    }, '生成中…');
   };
   if ($('#share-create')) $('#share-create').addEventListener('click', create);
 
   $('#share-copy').addEventListener('click', () => copyShareLink(share.token));
   $('#share-open').addEventListener('click', () => m.close());
 
-  $('#share-save').addEventListener('click', async () => {
+  $('#share-save').addEventListener('click', (e) => withPending(e.currentTarget, async () => {
     if (!share) return;
-    const btn = $('#share-save');
-    btn.disabled = true;
     try {
       const res = await api(`/shares/${share.id}`, {
         method: 'PATCH',
@@ -210,14 +206,12 @@ export async function openShareDialog(projectId) {
       toast('分享设置已保存', 'ok');
     } catch (e) {
       toast(e.message, 'err');
-    } finally {
-      btn.disabled = false;
     }
-  });
+  }, '保存中…'));
 
-  $('#share-del').addEventListener('click', async () => {
+  $('#share-del').addEventListener('click', (e) => withPending(e.currentTarget, async () => {
     if (!share) return;
-    if (!confirm('停止分享后，这条链接会立刻失效，确定继续？')) return;
+    if (!(await confirmDialog('停止分享后，这条链接会立刻失效，确定继续？'))) return;
     try {
       await api(`/shares/${share.id}`, { method: 'DELETE' });
       share = null;
@@ -228,7 +222,7 @@ export async function openShareDialog(projectId) {
     } catch (e) {
       toast(e.message, 'err');
     }
-  });
+  }, '处理中…'));
 
   return m;
 } 

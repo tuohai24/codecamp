@@ -22,7 +22,7 @@ const PATHS = [
   (h, f) => `http://${h}/internalapi/asset/${f}/get/`,
 ];
 
-const DATA_DIR = path.join(__dirname, '..', 'data');
+const DATA_DIR = process.env.CODECAMP_DATA_DIR ? path.resolve(process.env.CODECAMP_DATA_DIR) : path.join(__dirname, '..', 'data');
 const ASSET_DIR = path.join(DATA_DIR, 'scratch-assets');
 fs.mkdirSync(ASSET_DIR, { recursive: true });
 

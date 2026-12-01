@@ -1,9 +1,11 @@
 import { api, loadMe, state } from '../api.js';
-import { avatarHtml, confirmDialog, esc, fileToDataUrl, modal, timeAgo, toast, typeIcon, typeLabel } from '../ui.js';
-import { openCreateDialog, rerender } from '../app.js';
+import { avatarHtml, confirmDialog, esc, fileToDataUrl, modal, timeAgo, toast, typeIcon, typeLabel, withPending } from '../ui.js';
 import { openShareDialog } from '../share.js';
 import { dashShell, navItem, panelTitle } from '../dash.js';
 import { mdToText, renderMarkdown } from '../md.js';
+
+let openCreateDialog;
+let rerender;
 
 const BASE = '#/student';
 const TABS = [
@@ -14,7 +16,9 @@ const TABS = [
   ['settings', '账号设置', '⚙️'],
 ];
 
-export async function render(root, { query }) {
+export async function render(root, { query, openCreateDialog: openDialog, rerender: refreshRoute }) {
+  openCreateDialog = openDialog;
+  rerender = refreshRoute;
   await loadMe();
   const tab = TABS.some(([k]) => k === query.tab) ? query.tab : 'overview';
   const u = state.user;
@@ -44,7 +48,7 @@ async function overview(body) {
       <div class="progress-ring" style="--p:${pct}" aria-label="作业完成度 ${pct}%"><b>${pct}%</b></div>
       <div class="progress-info">
         <h3>${pct >= 100 ? '🎉 作业全部完成，太棒啦！' : pct > 0 ? '🌟 继续加油，就快完成啦' : '🚀 先完成第一份小任务吧'}</h3>
-        <p>${s.inClass ? `已提交 ${s.submitted} / ${s.assignments} 份班级作业${pending ? `，还有 ${pending} 份等着你` : ''}` : '还没有加入班级，先去作品乐园逛一逛吧'}</p>
+        <p>${s.inClass ? `已提交 ${s.submitted} / ${s.assignments} 份班级作业${pending ? `，还有 ${pending} 份等着你` : ''}` : '还没有加入班级，先去作品地图逛一逛吧'}</p>
         <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
       </div>
     </div>
@@ -86,7 +90,7 @@ async function overview(body) {
         <div class="col" style="gap:8px">
           <a class="btn ghost" href="${BASE}?tab=homework" style="justify-content:flex-start">📚 看看班级作业（${pending} 份待完成）</a>
           <a class="btn ghost" href="${BASE}?tab=works" style="justify-content:flex-start">🎨 继续完善我的作品（${s.works} 个）</a>
-          <a class="btn ghost" href="#/explore" style="justify-content:flex-start">🌍 逛逛作品社区，找点灵感</a>
+          <a class="btn ghost" href="#/explore" style="justify-content:flex-start">逛逛作品地图，找点灵感</a>
         </div>
         <div class="dash-tip" style="margin-top:14px">
           小提示：作品发布后可以在作品卡片上生成分享链接，发给同学一起改编。
@@ -128,7 +132,7 @@ async function renderWorks(body) {
     el.addEventListener('click', () => (location.hash = '#/p/' + el.dataset.goto))
   );
   body.querySelectorAll('[data-del]').forEach((el) =>
-    el.addEventListener('click', async () => {
+    el.addEventListener('click', () => withPending(el, async () => {
       if (!(await confirmDialog('删除这个作品？删除后无法恢复，如需彻底收回请先取消发布。'))) return;
       try {
         await api('/projects/' + el.dataset.del, { method: 'DELETE' });
@@ -137,7 +141,7 @@ async function renderWorks(body) {
       } catch (e) {
         toast(e.message, 'err');
       }
-    })
+    }, '删除中…'))
   );
   body.querySelectorAll('[data-share]').forEach((el) =>
     el.addEventListener('click', (e) => {
@@ -303,14 +307,14 @@ function renderSettings(body) {
           <button class="btn sm ghost" id="up-avatar" style="margin-top:6px">更换头像</button>
         </div>
       </div>
-      <div class="field"><label>昵称</label><input id="f-nick" value="${esc(u.nickname)}" maxlength="20" /></div>
-      <div class="field"><label>个人简介</label><textarea id="f-bio" maxlength="200" placeholder="写一句话介绍自己">${esc(u.bio || '')}</textarea></div>
+      <div class="field"><label for="f-nick">昵称</label><input id="f-nick" value="${esc(u.nickname)}" maxlength="20" /></div>
+      <div class="field"><label for="f-bio">个人简介</label><textarea id="f-bio" maxlength="200" placeholder="写一句话介绍自己">${esc(u.bio || '')}</textarea></div>
       <button class="btn primary" id="save-profile">保存资料</button>
     </div>
     <div class="panel">
       ${panelTitle('修改密码')}
-      <div class="field"><label>原密码</label><input id="f-old" type="password" autocomplete="current-password" /></div>
-      <div class="field"><label>新密码</label><input id="f-new" type="password" placeholder="至少 6 位" autocomplete="new-password" /></div>
+      <div class="field"><label for="f-old">原密码</label><input id="f-old" type="password" autocomplete="current-password" /></div>
+      <div class="field"><label for="f-new">新密码</label><input id="f-new" type="password" placeholder="至少 6 位" autocomplete="new-password" /></div>
       <button class="btn primary" id="save-pwd">更新密码</button>
       <div class="tiny muted" style="margin-top:16px;line-height:1.8">
         账号类型：${{ student: '学生', teacher: '教师', admin: '管理员' }[u.role]}<br>
@@ -320,7 +324,7 @@ function renderSettings(body) {
     </div>
   </div>`;
 
-  body.querySelector('#save-profile').addEventListener('click', async () => {
+  body.querySelector('#save-profile').addEventListener('click', (e) => withPending(e.currentTarget, async () => {
     try {
       await api('/auth/me', {
         method: 'PATCH',
@@ -332,9 +336,9 @@ function renderSettings(body) {
     } catch (e) {
       toast(e.message, 'err');
     }
-  });
+  }, '保存中…'));
 
-  body.querySelector('#save-pwd').addEventListener('click', async () => {
+  body.querySelector('#save-pwd').addEventListener('click', (e) => withPending(e.currentTarget, async () => {
     const oldPassword = body.querySelector('#f-old').value;
     const password = body.querySelector('#f-new').value;
     if (!oldPassword || !password) return toast('请填写完整', 'err');
@@ -346,9 +350,10 @@ function renderSettings(body) {
     } catch (e) {
       toast(e.message, 'err');
     }
-  });
+  }, '更新中…'));
 
-  body.querySelector('#up-avatar').addEventListener('click', () => {
+  body.querySelector('#up-avatar').addEventListener('click', (e) => {
+    const btn = e.currentTarget;
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = 'image/*';
@@ -356,15 +361,17 @@ function renderSettings(body) {
       const f = input.files[0];
       if (!f) return;
       if (f.size > 2 * 1024 * 1024) return toast('头像不超过 2MB', 'err');
-      const dataUrl = await fileToDataUrl(f);
-      try {
-        await api('/auth/me', { method: 'PATCH', body: { avatar: dataUrl } });
-        await loadMe();
-        toast('头像已更新', 'ok');
-        rerender();
-      } catch (e) {
-        toast(e.message, 'err');
-      }
+      await withPending(btn, async () => {
+        const dataUrl = await fileToDataUrl(f);
+        try {
+          await api('/auth/me', { method: 'PATCH', body: { avatar: dataUrl } });
+          await loadMe();
+          toast('头像已更新', 'ok');
+          rerender();
+        } catch (e) {
+          toast(e.message, 'err');
+        }
+      }, '上传中…');
     };
     input.click();
   });

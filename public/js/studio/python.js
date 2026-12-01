@@ -1,11 +1,13 @@
 /* Python 创作工作台：真实服务端执行 + pip 安装第三方库 */
 import { api, state, loadMe } from '../api.js';
 import { initTheme } from '../theme.js';
-import { esc, toast } from '../ui.js';
+import { esc, initOfflineBanner, toast, withPending } from '../ui.js';
+import { SaveQueue } from '../save-queue.js';
 import { mountAssignmentBrief } from './assignment-brief.js';
 import { openShareDialog } from '../share.js';
 
 initTheme();
+initOfflineBanner();
 
 const $ = (s) => document.querySelector(s);
 let project = null;
@@ -13,6 +15,7 @@ let cm = null;
 let dirty = false;
 let lastImage = null;
 let running = false;
+let saveQueue = null;
 
 const SAMPLES = [
   {
@@ -106,7 +109,6 @@ const setState = (text, tone = '') => {
   const el = $('#save-state');
   el.textContent = text;
   el.className = 'pill ' + tone;
-  dirty = text !== '已保存' && text !== '已发布';
 };
 
 function showTab(name) {
@@ -200,11 +202,14 @@ async function install() {
 }
 
 async function save({ silent = false } = {}) {
-  const body = { title: $('#title').value.trim() || '未命名作品', data: { code: cm.getValue() } };
-  if (lastImage) body.thumb = `data:${lastImage.mime};base64,${lastImage.data}`;
+  if (!saveQueue) return false;
+  const snapshot = () => {
+    const body = { title: $('#title').value.trim() || '未命名作品', data: { code: cm.getValue() } };
+    if (lastImage) body.thumb = `data:${lastImage.mime};base64,${lastImage.data}`;
+    return body;
+  };
   try {
-    await api('/projects/' + project.id, { method: 'PATCH', body });
-    setState('已保存');
+    await saveQueue.save(snapshot);
     if (!silent) toast('已保存', 'ok');
     return true;
   } catch (e) {
@@ -214,10 +219,11 @@ async function save({ silent = false } = {}) {
 }
 
 async function publish() {
-  await save({ silent: true });
+  const saved = await save({ silent: true });
+  if (!saved) return;
   try {
     await api('/projects/' + project.id, { method: 'PATCH', body: { published: 1 } });
-    toast('已发布到作品社区', 'ok');
+    toast('作品已经发布到地图上', 'ok');
     // 发布完成后直接进入作品页并弹出分享设置，省掉「再找分享按钮」这一步
     setTimeout(() => (location.href = '/#/p/' + project.id + '?share=1'), 600);
   } catch (e) {
@@ -249,6 +255,16 @@ async function init() {
   }
 
   $('#title').value = project.title || '未命名作品';
+  saveQueue = new SaveQueue(async (snapshot, revision) => {
+    await api('/projects/' + project.id, { method: 'PATCH', body: snapshot() });
+    return revision;
+  }, (status) => {
+    dirty = status === 'dirty' || status === 'error';
+    if (status === 'saving') setState('保存中…');
+    else if (status === 'saved') setState(project.published ? '已发布' : '已保存');
+    else if (status === 'dirty') setState('有未保存的修改', 'amber');
+    else setState('保存失败，修改还在', 'pink');
+  });
   const code = (project.data && project.data.code) || 'print("Hello, CodeCamp!")\n';
 
   // 从作业入口进入时展示作业要求；普通入口不会渲染任何东西
@@ -271,7 +287,7 @@ async function init() {
       'Shift-Tab': (c) => c.execCommand('indentLess'),
     },
   });
-  cm.on('change', () => setState('有未保存的修改', 'amber'));
+  cm.on('change', () => saveQueue.touch());
   setTimeout(() => cm.refresh(), 60);
 
   const samples = $('#samples');
@@ -286,9 +302,9 @@ async function init() {
 
   document.querySelectorAll('.tab-strip button[data-tab]').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
   $('#btn-run').addEventListener('click', run);
-  $('#btn-save').addEventListener('click', () => save());
-  $('#btn-publish').addEventListener('click', publish);
-  $('#btn-share').addEventListener('click', async () => {
+  $('#btn-save').addEventListener('click', (e) => withPending(e.currentTarget, () => save(), '保存中…'));
+  $('#btn-publish').addEventListener('click', (e) => withPending(e.currentTarget, publish, '发布中…'));
+  $('#btn-share').addEventListener('click', (e) => withPending(e.currentTarget, async () => {
     if (!project) return;
     if (!project.published) {
       const ok = await save({ silent: true });
@@ -303,10 +319,10 @@ async function init() {
       }
     }
     openShareDialog(project.id);
-  });
+  }, '准备中…'));
   $('#btn-install').addEventListener('click', install);
   $('#pkg-name').addEventListener('keydown', (e) => e.key === 'Enter' && install());
-  $('#title').addEventListener('input', () => setState('有未保存的修改', 'amber'));
+  $('#title').addEventListener('input', () => saveQueue.touch());
 
   document.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {

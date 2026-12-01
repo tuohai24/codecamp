@@ -1,10 +1,10 @@
 import { api, state } from '../api.js';
-import { rerender } from '../app.js';
-import { confirmDialog, esc, fmtDate, modal, timeAgo, toast } from '../ui.js';
+import { confirmDialog, esc, fmtDate, modal, timeAgo, toast, withPending } from '../ui.js';
 import { dashShell, navItem, panelTitle } from '../dash.js';
 import { createMdEditor } from '../md-editor.js';
 import { renderMarkdown } from '../md.js';
 
+let rerender;
 const BASE = '#/teacher';
 const TABS = [
   ['overview', '概览', '📊'],
@@ -13,7 +13,8 @@ const TABS = [
   ['class', '班级学生', '🏫'],
 ];
 
-export async function render(root, { query }) {
+export async function render(root, { query, rerender: refreshRoute }) {
+  rerender = refreshRoute;
   const tab = TABS.some(([k]) => k === query.tab) ? query.tab : 'overview';
   const [classes, assignments] = await Promise.all([api('/classes'), api('/assignments')]);
   const pending = assignments.reduce((n, a) => n + Math.max(0, (a.submitted || 0) - (a.graded || 0)), 0);
@@ -100,20 +101,20 @@ function renderAssign(body, classes, assignments) {
   body.innerHTML = `<div class="split-2">
     <div class="panel">
       ${panelTitle('新建作业')}
-      <div class="field"><label>标题</label><input id="a-title" placeholder="例如：第 3 课 · 让角色动起来" maxlength="60" /></div>
+      <div class="field"><label for="a-title">标题</label><input id="a-title" placeholder="例如：第 3 课 · 让角色动起来" maxlength="60" /></div>
       <div class="form-row">
-        <div class="field"><label>类型</label>
+        <div class="field"><label for="a-type">类型</label>
           <select id="a-type"><option value="scratch">🐱 Scratch 作品</option><option value="python">🐍 Python 作品</option></select>
         </div>
-        <div class="field"><label>截止日期</label><input id="a-due" type="date" /></div>
+        <div class="field"><label for="a-due">截止日期</label><input id="a-due" type="date" /></div>
       </div>
-      <div class="field"><label>布置到班级</label>
+      <div class="field"><label for="a-class">布置到班级</label>
         <select id="a-class">${classes.length ? classes.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('') : '<option value="">请先创建班级</option>'}</select>
       </div>
-      <div class="field"><label>作业要求（Markdown）</label><div id="a-md"></div>
+      <div class="field"><span class="label">作业要求（Markdown）</span><div id="a-md"></div>
         <div class="md-hint">支持 <code>## 标题</code>、<code>- 列表</code>、<code>**加粗**</code>、<code>| 表格 |</code>；点「🖼 图片」或直接粘贴截图即可插图。</div>
       </div>
-      <div class="field" id="a-starter-wrap" style="display:none"><label>起始代码（可选）</label>
+      <div class="field" id="a-starter-wrap" style="display:none"><label for="a-starter">起始代码（可选）</label>
         <textarea id="a-starter" placeholder="学生点「去完成」时，编辑器里会预填这段代码" style="min-height:96px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px"></textarea>
       </div>
       <button class="btn primary block" id="a-create">布置作业</button>
@@ -158,7 +159,7 @@ function renderAssign(body, classes, assignments) {
   const md = createMdEditor({ minHeight: 170 });
   body.querySelector('#a-md').appendChild(md.el);
 
-  body.querySelector('#a-create').addEventListener('click', async () => {
+  body.querySelector('#a-create').addEventListener('click', (e) => withPending(e.currentTarget, async () => {
     const payload = {
       title: body.querySelector('#a-title').value.trim(),
       type: typeSel.value,
@@ -176,13 +177,13 @@ function renderAssign(body, classes, assignments) {
     } catch (e) {
       toast(e.message, 'err');
     }
-  });
+  }, '布置中…'));
 
   body.querySelectorAll('[data-edit]').forEach((b) =>
     b.addEventListener('click', () => openEdit(assignments.find((x) => x.id === Number(b.dataset.edit))))
   );
   body.querySelectorAll('[data-del]').forEach((b) =>
-    b.addEventListener('click', async () => {
+    b.addEventListener('click', () => withPending(b, async () => {
       if (!(await confirmDialog('删除这份作业？学生的提交记录也会一并删除。'))) return;
       try {
         await api('/assignments/' + b.dataset.del, { method: 'DELETE' });
@@ -191,7 +192,7 @@ function renderAssign(body, classes, assignments) {
       } catch (e) {
         toast(e.message, 'err');
       }
-    })
+    }, '删除中…'))
   );
   body.querySelectorAll('[data-grade]').forEach((b) => b.addEventListener('click', () => openGrade(Number(b.dataset.grade))));
 }
@@ -205,16 +206,16 @@ async function openEdit(a) {
     title: '编辑作业：' + full.title,
     width: 720,
     okText: '保存',
-    body: `<div class="field"><label>标题</label><input id="e-title" value="${esc(full.title)}" maxlength="60" /></div>
+    body: `<div class="field"><label for="e-title">标题</label><input id="e-title" value="${esc(full.title)}" maxlength="60" /></div>
       <div class="form-row">
-        <div class="field"><label>截止日期</label><input id="e-due" type="date" value="${(full.due_at || '').slice(0, 10)}" /></div>
-        <div class="field"><label>类型</label><select id="e-type">
+        <div class="field"><label for="e-due">截止日期</label><input id="e-due" type="date" value="${(full.due_at || '').slice(0, 10)}" /></div>
+        <div class="field"><label for="e-type">类型</label><select id="e-type">
           <option value="scratch" ${full.type !== 'python' ? 'selected' : ''}>🐱 Scratch</option>
           <option value="python" ${full.type === 'python' ? 'selected' : ''}>🐍 Python</option>
         </select></div>
       </div>
-      <div class="field"><label>作业要求（Markdown）</label><div id="e-md"></div></div>
-      <div class="field"><label>起始代码</label><textarea id="e-starter" style="min-height:80px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px">${esc(full.starter || '')}</textarea></div>`,
+      <div class="field"><span class="label">作业要求（Markdown）</span><div id="e-md"></div></div>
+      <div class="field"><label for="e-starter">起始代码</label><textarea id="e-starter" style="min-height:80px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px">${esc(full.starter || '')}</textarea></div>`,
     onOk: async (mask) => {
       await api('/assignments/' + full.id, {
         method: 'PATCH',
@@ -305,25 +306,20 @@ async function openGrade(id) {
   m.mask.querySelector('[data-ok]').style.display = 'none';
 
   m.mask.querySelectorAll('.save-row').forEach((btn) =>
-    btn.addEventListener('click', async () => {
+    btn.addEventListener('click', () => withPending(btn, async () => {
       const tr = btn.closest('tr');
       const subId = tr.dataset.sub;
       if (!subId) return;
-      btn.disabled = true;
       try {
         await api('/submissions/' + subId, {
           method: 'PATCH',
           body: { score: tr.querySelector('.score').value, feedback: tr.querySelector('.fb').value },
         });
-        btn.textContent = '已保存';
         toast('评分已保存', 'ok');
-        setTimeout(() => (btn.textContent = '保存'), 1200);
       } catch (e) {
         toast(e.message, 'err');
-      } finally {
-        btn.disabled = false;
       }
-    })
+    }, '保存中…'))
   );
 }
 
@@ -332,8 +328,8 @@ function renderClass(body, classes) {
   body.innerHTML = `<div class="split-2">
     <div class="panel">
       ${panelTitle('新建班级')}
-      <div class="field"><label>班级名称</label><input id="c-name" placeholder="例如：2026 春季 Scratch 提高班" maxlength="40" /></div>
-      <div class="field"><label>班级码（学生加入用）</label><input id="c-code" placeholder="留空自动生成" maxlength="12" /></div>
+      <div class="field"><label for="c-name">班级名称</label><input id="c-name" placeholder="例如：2026 春季 Scratch 提高班" maxlength="40" /></div>
+      <div class="field"><label for="c-code">班级码（学生加入用）</label><input id="c-code" placeholder="留空自动生成" maxlength="12" /></div>
       <button class="btn primary block" id="c-create">创建班级</button>
       <div class="dash-tip" style="margin-top:14px">学生账号的班级由管理员在「用户管理」里分配，分班后才会看到对应作业。</div>
     </div>
@@ -353,7 +349,7 @@ function renderClass(body, classes) {
     </div>
   </div>`;
 
-  body.querySelector('#c-create').addEventListener('click', async () => {
+  body.querySelector('#c-create').addEventListener('click', (e) => withPending(e.currentTarget, async () => {
     const name = body.querySelector('#c-name').value.trim();
     if (!name) return toast('请填写班级名称', 'err');
     try {
@@ -363,10 +359,10 @@ function renderClass(body, classes) {
     } catch (e) {
       toast(e.message, 'err');
     }
-  });
+  }, '创建中…'));
 
   body.querySelectorAll('[data-delc]').forEach((b) =>
-    b.addEventListener('click', async () => {
+    b.addEventListener('click', () => withPending(b, async () => {
       if (!(await confirmDialog('删除班级？该班级的作业会一起删除，学生将变为未分班状态。'))) return;
       try {
         await api('/classes/' + b.dataset.delc, { method: 'DELETE' });
@@ -374,26 +370,30 @@ function renderClass(body, classes) {
       } catch (e) {
         toast(e.message, 'err');
       }
-    })
+    }, '删除中…'))
   );
 
   body.querySelectorAll('[data-students]').forEach((b) =>
-    b.addEventListener('click', async () => {
-      const list = await api(`/classes/${b.dataset.students}/students`);
-      modal({
-        title: b.dataset.name + ' · 学生名单',
-        body: list.length
-          ? `<table class="table"><thead><tr><th>昵称</th><th>用户名</th><th>注册时间</th></tr></thead><tbody>${list
-              .map(
-                (s) =>
-                  `<tr><td>${esc(s.nickname)}</td><td class="muted">@${esc(s.username)}</td><td class="muted">${(s.created_at || '').slice(0, 10)}</td></tr>`
-              )
-              .join('')}</tbody></table>`
-          : '<div class="empty" style="padding:24px"><div>还没有学生，可在管理后台把学生分配到班级</div></div>',
-        cancelText: '关闭',
-        okText: '',
-        onOk: () => true,
-      }).mask.querySelector('[data-ok]').style.display = 'none';
-    })
+    b.addEventListener('click', () => withPending(b, async () => {
+      try {
+        const list = await api(`/classes/${b.dataset.students}/students`);
+        modal({
+          title: b.dataset.name + ' · 学生名单',
+          body: list.length
+            ? `<table class="table"><thead><tr><th>昵称</th><th>用户名</th><th>注册时间</th></tr></thead><tbody>${list
+                .map(
+                  (s) =>
+                    `<tr><td>${esc(s.nickname)}</td><td class="muted">@${esc(s.username)}</td><td class="muted">${(s.created_at || '').slice(0, 10)}</td></tr>`
+                )
+                .join('')}</tbody></table>`
+            : '<div class="empty" style="padding:24px"><div>还没有学生，可在管理后台把学生分配到班级</div></div>',
+          cancelText: '关闭',
+          okText: '',
+          onOk: () => true,
+        }).mask.querySelector('[data-ok]').style.display = 'none';
+      } catch (e) {
+        toast(e.message, 'err');
+      }
+    }))
   );
 }

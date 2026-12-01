@@ -11,6 +11,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
+const { promisify } = require('node:util');
+const gzip = promisify(zlib.gzip);
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -106,10 +108,20 @@ function createRouter() {
 
 function acceptsGzip(req) {
   const ae = req.headers['accept-encoding'] || '';
-  return /\bgzip\b/.test(ae);
+  let gzipQ = null;
+  let wildcardQ = null;
+  for (const part of ae.split(',')) {
+    const [name, ...params] = part.trim().toLowerCase().split(';');
+    if (name !== 'gzip' && name !== '*') continue;
+    const match = params.map((p) => p.trim().match(/^q=([\d.]+)$/)).find(Boolean);
+    const q = match ? Number(match[1]) : 1;
+    if (name === 'gzip') gzipQ = q;
+    else wildcardQ = q;
+  }
+  return Number.isFinite(gzipQ ?? wildcardQ) && (gzipQ ?? wildcardQ ?? 0) > 0;
 }
 
-function sendJson(req, res, status, data) {
+async function sendJson(req, res, status, data) {
   let body = Buffer.from(JSON.stringify(data), 'utf8');
   const headers = {
     'Content-Type': 'application/json; charset=utf-8',
@@ -118,7 +130,7 @@ function sendJson(req, res, status, data) {
   };
   // 只对大响应压缩，避免小接口白跑一次 deflate 反而更慢
   if (body.length > 2048 && req && acceptsGzip(req)) {
-    body = zlib.gzipSync(body, { level: 6 });
+    body = await gzip(body, { level: 6 });
     headers['Content-Encoding'] = 'gzip';
     headers['Vary'] = 'Accept-Encoding';
   }
@@ -209,77 +221,64 @@ function insideRoot(rootDir, full) {
 /**
  * 返回 true 表示已处理（含 304），false 表示文件不存在（交给上层回退）。
  */
-function serveStatic(req, res, rootDir, urlPath, extraHeaders) {
+async function serveStatic(req, res, rootDir, urlPath, extraHeaders) {
   let rel;
-  try {
-    rel = decodeURIComponent(urlPath.split('?')[0]);
-  } catch {
-    // 非法百分号编码（如 /%zz），直接拒绝，避免 URIError 掀翻整个请求
-    res.writeHead(400).end('Bad Request');
-    return true;
-  }
+  try { rel = decodeURIComponent(urlPath.split('?')[0]); }
+  catch { res.writeHead(400).end('Bad Request'); return true; }
   if (rel === '/' || rel === '') rel = '/index.html';
   const root = path.resolve(rootDir);
   const full = path.resolve(root, '.' + rel);
-  if (!insideRoot(root, full)) {
-    res.writeHead(403).end('Forbidden');
-    return true;
-  }
+  if (!insideRoot(root, full)) { res.writeHead(403).end('Forbidden'); return true; }
   let stat;
-  try {
-    stat = fs.statSync(full);
-  } catch {
-    return false;
-  }
+  try { stat = await fs.promises.stat(full); } catch { return false; }
   if (stat.isDirectory()) return false;
 
   const ext = path.extname(full).toLowerCase();
-  const type = MIME[ext] || 'application/octet-stream';
-  const isHtml = ext === '.html';
   const etag = `W/"${stat.size.toString(36)}-${Math.floor(stat.mtimeMs).toString(36)}"`;
-  const cacheControl = isHtml ? 'no-cache' : 'public, max-age=3600';
   const headers = {
-    'Content-Type': type,
-    'Cache-Control': cacheControl,
-    'X-Content-Type-Options': 'nosniff',
-    ETag: etag,
-    // 同一 URL 可能因 Accept-Encoding 返回两种字节流，必须声明 Vary
+    'Content-Type': MIME[ext] || 'application/octet-stream',
+    'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
+    'X-Content-Type-Options': 'nosniff', ETag: etag,
     ...(COMPRESSIBLE.has(ext) ? { Vary: 'Accept-Encoding' } : {}),
     ...(extraHeaders || {}),
   };
-
-  // 协商缓存：内容没变就不传 body（首屏 HTML 与 app.js 每次刷新都能省一次传输）
   const inm = req.headers['if-none-match'];
-  if (inm && (inm === etag || inm.includes(etag))) {
-    res.writeHead(304, headers);
-    res.end();
-    return true;
-  }
+  if (inm && (inm === etag || inm.includes(etag))) { res.writeHead(304, headers); res.end(); return true; }
+  if (req.method === 'HEAD') { res.writeHead(200, { ...headers, 'Content-Length': stat.size }); res.end(); return true; }
 
   if (COMPRESSIBLE.has(ext) && stat.size > 1024 && acceptsGzip(req)) {
-    let cached = gzipCache.get(full);
-    if (!cached || cached.mtimeMs !== stat.mtimeMs) {
-      try {
-        const raw = fs.readFileSync(full);
-        cached = { mtimeMs: stat.mtimeMs, buf: cacheGzip(full, stat.mtimeMs, zlib.gzipSync(raw, { level: 6 })) };
-      } catch {
-        cached = null;
+    const gzFile = full + '.gz';
+    try {
+      const gzStat = await fs.promises.stat(gzFile);
+      if (gzStat.mtimeMs >= stat.mtimeMs - 1) {
+        res.writeHead(200, { ...headers, 'Content-Encoding': 'gzip', 'Content-Length': gzStat.size });
+        fs.createReadStream(gzFile).pipe(res);
+        return true;
       }
-    }
-    if (cached) {
-      res.writeHead(200, {
-        ...headers,
-        'Content-Encoding': 'gzip',
-        'Content-Length': cached.buf.length,
-        Vary: 'Accept-Encoding',
-      });
-      res.end(cached.buf);
+    } catch {}
+
+    if (stat.size <= 512 * 1024) {
+      try {
+        let cached = gzipCache.get(full);
+        if (!cached || cached.mtimeMs !== stat.mtimeMs) {
+          const raw = await fs.promises.readFile(full);
+          cached = { mtimeMs: stat.mtimeMs, buf: cacheGzip(full, stat.mtimeMs, await gzip(raw, { level: 6 })) };
+        }
+        res.writeHead(200, { ...headers, 'Content-Encoding': 'gzip', 'Content-Length': cached.buf.length });
+        res.end(cached.buf);
+        return true;
+      } catch {}
+    } else {
+      res.writeHead(200, { ...headers, 'Content-Encoding': 'gzip' });
+      const source = fs.createReadStream(full);
+      const compressor = zlib.createGzip({ level: 6 });
+      source.on('error', () => res.destroy());
+      compressor.on('error', () => res.destroy());
+      source.pipe(compressor).pipe(res);
       return true;
     }
   }
-
-  headers['Content-Length'] = stat.size;
-  res.writeHead(200, headers);
+  res.writeHead(200, { ...headers, 'Content-Length': stat.size });
   fs.createReadStream(full).pipe(res);
   return true;
 }

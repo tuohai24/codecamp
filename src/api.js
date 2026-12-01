@@ -2,6 +2,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { Transform } = require('node:stream');
+const { pipeline } = require('node:stream/promises');
 const { db, now, DATA_DIR } = require('./db');
 const { hashPassword, verifyPassword, sign } = require('./auth');
 const { HttpError, sendBuffer, MIME } = require('./http-util');
@@ -91,7 +93,7 @@ function sendAsset(ctx, buf, contentType, cache) {  ctx.res.writeHead(200, {
   return undefined;
 }
 
-function saveDataUrl(dataUrl, prefix = 'up') {
+async function saveDataUrl(dataUrl, prefix = 'up') {
   const m = /^data:([\w/+.-]+);base64,([\s\S]+)$/.exec(String(dataUrl || ''));
   if (!m) throw new HttpError(400, '文件格式错误，需要 dataURL');
   const mime = m[1];
@@ -109,7 +111,7 @@ function saveDataUrl(dataUrl, prefix = 'up') {
   const buf = Buffer.from(m[2], 'base64');
   if (buf.length > 8 * 1024 * 1024) throw new HttpError(413, '文件超过 8MB');
   const name = `${prefix}-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
-  fs.writeFileSync(path.join(UPLOADS, name), buf);
+  await fs.promises.writeFile(path.join(UPLOADS, name), buf);
   return `/uploads/${name}`;
 }
 
@@ -198,7 +200,7 @@ function buildApi(r) {
     if (nickname) db.prepare('UPDATE users SET nickname = ? WHERE id = ?').run(String(nickname).slice(0, 20), ctx.user.id);
     if (bio !== undefined) db.prepare('UPDATE users SET bio = ? WHERE id = ?').run(String(bio).slice(0, 200), ctx.user.id);
     if (avatar !== undefined) {
-      const url = String(avatar || '').startsWith('data:') ? saveDataUrl(avatar, 'avatar') : String(avatar || '');
+      const url = String(avatar || '').startsWith('data:') ? await saveDataUrl(avatar, 'avatar') : String(avatar || '');
       db.prepare('UPDATE users SET avatar = ? WHERE id = ?').run(url, ctx.user.id);
     }
     if (password) {
@@ -320,8 +322,10 @@ function buildApi(r) {
       }
     }
     const sort = q.sort === 'hot' ? 'likes DESC, p.views DESC' : 'p.updated_at DESC';
-    const limit = Math.min(Number(q.limit) || 24, 60);
-    const offset = Math.max(Number(q.offset) || 0, 0);
+    const rawLimit = Number(q.limit);
+    const rawOffset = Number(q.offset);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 60) : 24;
+    const offset = Number.isFinite(rawOffset) && rawOffset > 0 ? Math.floor(rawOffset) : 0;
     const rows = db
       .prepare(`${projectSelect} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${sort} LIMIT ? OFFSET ?`)
       .all(uid, uid, ...args, limit, offset);
@@ -345,7 +349,7 @@ function buildApi(r) {
     // 新建 Scratch 作品直接落一份官方起始工程，打开编辑器即可用
     if (type === 'scratch') {
       try {
-        fs.writeFileSync(path.join(SB3_DIR, `${info.lastInsertRowid}.sb3`), require('./seed-scratch').starterSb3());
+        await fs.promises.writeFile(path.join(SB3_DIR, `${info.lastInsertRowid}.sb3`), require('./seed-scratch').starterSb3());
       } catch (e) {
         console.warn('起始作品生成失败', e.message);
       }
@@ -394,7 +398,7 @@ function buildApi(r) {
     if (b.description !== undefined) db.prepare('UPDATE projects SET description = ? WHERE id = ?').run(String(b.description).slice(0, 500), p.id);
     if (b.data !== undefined) db.prepare('UPDATE projects SET data = ? WHERE id = ?').run(JSON.stringify(b.data), p.id);
     if (b.thumb !== undefined) {
-      const url = String(b.thumb || '').startsWith('data:') ? saveDataUrl(b.thumb, 'thumb') : String(b.thumb || '');
+      const url = String(b.thumb || '').startsWith('data:') ? await saveDataUrl(b.thumb, 'thumb') : String(b.thumb || '');
       db.prepare('UPDATE projects SET thumb = ? WHERE id = ?').run(url, p.id);
     }
     if (b.published !== undefined) db.prepare('UPDATE projects SET published = ? WHERE id = ?').run(b.published ? 1 : 0, p.id);
@@ -424,39 +428,62 @@ function buildApi(r) {
   r.put(
     '/api/projects/:id/sb3',
     'any',
-    (ctx) => {
+    async (ctx) => {
       const p = db.prepare('SELECT * FROM projects WHERE id = ?').get(Number(ctx.params.id));
       canEditProject(ctx, p);
-      const buf = ctx.raw;
-      if (!buf || buf.length < 64) throw new HttpError(400, '作品数据为空');
-      if (buf[0] !== 0x50 || buf[1] !== 0x4b) throw new HttpError(400, '不是合法的 sb3 作品包');
-      fs.writeFileSync(path.join(SB3_DIR, `${p.id}.sb3`), buf);
-      db.prepare('UPDATE projects SET data = ?, type = ?, updated_at = ? WHERE id = ?').run(
-        JSON.stringify({ format: 'sb3', size: buf.length }),
-        'scratch',
-        now(),
-        p.id
-      );
-      return { ok: true, size: buf.length };
+      const target = path.join(SB3_DIR, `${p.id}.sb3`);
+      const temp = path.join(SB3_DIR, `.${p.id}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.tmp`);
+      let size = 0;
+      let header = Buffer.alloc(0);
+      const limiter = new Transform({
+        transform(chunk, encoding, callback) {
+          size += chunk.length;
+          if (size > 40 * 1024 * 1024) return callback(new HttpError(413, '文件过大'));
+          if (header.length < 2) header = Buffer.concat([header, chunk.subarray(0, 2 - header.length)]);
+          callback(null, chunk);
+        },
+      });
+      try {
+        await pipeline(ctx.req, limiter, fs.createWriteStream(temp));
+        if (size < 64) throw new HttpError(400, '作品数据为空');
+        if (header[0] !== 0x50 || header[1] !== 0x4b) throw new HttpError(400, '不是合法的 sb3 作品包');
+        await fs.promises.rename(temp, target);
+        db.prepare('UPDATE projects SET data = ?, type = ?, updated_at = ? WHERE id = ?').run(
+          JSON.stringify({ format: 'sb3', size }), 'scratch', now(), p.id
+        );
+        return { ok: true, size };
+      } catch (e) {
+        await fs.promises.rm(temp, { force: true }).catch(() => {});
+        throw e;
+      }
     },
-    { raw: true, limit: 40 * 1024 * 1024 }
+    { raw: true, stream: true, limit: 40 * 1024 * 1024 }
   );
 
-  r.get('/api/projects/:id/sb3', null, (ctx) => {
+  r.get('/api/projects/:id/sb3', null, async (ctx) => {
     const p = db.prepare('SELECT id,user_id,published,type FROM projects WHERE id = ?').get(Number(ctx.params.id));
     canReadProject(ctx, p);
     const file = path.join(SB3_DIR, `${p.id}.sb3`);
-    if (!fs.existsSync(file)) throw new HttpError(404, '该作品还没有 Scratch 工程文件');
-    sendBuffer(ctx.res, fs.readFileSync(file), 'application/octet-stream');
+    let stat;
+    try { stat = await fs.promises.stat(file); } catch { throw new HttpError(404, '该作品还没有 Scratch 工程文件'); }
+    ctx.res.writeHead(200, {
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': stat.size,
+      'Cache-Control': 'no-store',
+    });
+    if (ctx.req.method === 'HEAD') { ctx.res.end(); return undefined; }
+    const stream = fs.createReadStream(file);
+    stream.on('error', () => ctx.res.destroy());
+    stream.pipe(ctx.res);
     return undefined;
   });
 
-  r.delete('/api/projects/:id', 'any', (ctx) => {
+  r.delete('/api/projects/:id', 'any', async (ctx) => {
     const p = db.prepare('SELECT * FROM projects WHERE id = ?').get(Number(ctx.params.id));    if (!p) throw new HttpError(404, '作品不存在');
     if (p.user_id !== ctx.user.id && ctx.user.role !== 'admin') throw new HttpError(403, '无权删除该作品');
     db.prepare('DELETE FROM projects WHERE id = ?').run(p.id);
     try {
-      fs.rmSync(path.join(SB3_DIR, `${p.id}.sb3`), { force: true });
+      await fs.promises.rm(path.join(SB3_DIR, `${p.id}.sb3`), { force: true });
     } catch {}
     db.prepare('DELETE FROM likes WHERE project_id = ?').run(p.id);
     db.prepare('DELETE FROM comments WHERE project_id = ?').run(p.id);
@@ -469,6 +496,8 @@ function buildApi(r) {
 
   r.post('/api/projects/:id/like', 'any', (ctx) => {
     const id = Number(ctx.params.id);
+    const p = db.prepare('SELECT id,user_id,published FROM projects WHERE id = ?').get(id);
+    canReadProject(ctx, p);
     const has = db.prepare('SELECT 1 FROM likes WHERE user_id = ? AND project_id = ?').get(ctx.user.id, id);
     if (has) db.prepare('DELETE FROM likes WHERE user_id = ? AND project_id = ?').run(ctx.user.id, id);
     else db.prepare('INSERT INTO likes (user_id,project_id,created_at) VALUES (?,?,?)').run(ctx.user.id, id, now());
@@ -477,17 +506,21 @@ function buildApi(r) {
   });
 
   r.get('/api/projects/:id/comments', null, (ctx) => {
+    const p = db.prepare('SELECT id,user_id,published FROM projects WHERE id = ?').get(Number(ctx.params.id));
+    canReadProject(ctx, p);
     return db
       .prepare('SELECT c.id,c.content,c.created_at,u.id uid,u.nickname,u.avatar FROM comments c JOIN users u ON u.id=c.user_id WHERE c.project_id = ? ORDER BY c.id DESC LIMIT 100')
-      .all(Number(ctx.params.id));
+      .all(p.id);
   });
 
   r.post('/api/projects/:id/comments', 'any', async (ctx) => {
+    const p = db.prepare('SELECT id,user_id,published FROM projects WHERE id = ?').get(Number(ctx.params.id));
+    canReadProject(ctx, p);
     const content = String(ctx.body.content || '').trim();
     if (!content) throw new HttpError(400, '评论内容不能为空');
     if (content.length > 300) throw new HttpError(400, '评论过长');
     await WX.checkTexts([content], ctx.user.openid, WX.SCENE.comment);
-    db.prepare('INSERT INTO comments (project_id,user_id,content,created_at) VALUES (?,?,?,?)').run(Number(ctx.params.id), ctx.user.id, content, now());
+    db.prepare('INSERT INTO comments (project_id,user_id,content,created_at) VALUES (?,?,?,?)').run(p.id, ctx.user.id, content, now());
     return { ok: true };
   });
 
@@ -623,7 +656,7 @@ function buildApi(r) {
   });
 
   // 「一起改编」：把作品复制一份到自己的账号，方便二次创作
-  r.post('/api/share/:token/remix', 'any', (ctx) => {
+  r.post('/api/share/:token/remix', 'any', async (ctx) => {
     const s = db.prepare('SELECT * FROM shares WHERE token = ? AND active = 1').get(String(ctx.params.token || ''));
     if (!s) throw new HttpError(404, '分享链接不存在或已失效');
     const src = db.prepare('SELECT * FROM projects WHERE id = ?').get(s.project_id);
@@ -639,7 +672,7 @@ function buildApi(r) {
       const from = path.join(SB3_DIR, `${src.id}.sb3`);
       if (fs.existsSync(from)) {
         try {
-          fs.copyFileSync(from, path.join(SB3_DIR, `${newId}.sb3`));
+          await fs.promises.copyFile(from, path.join(SB3_DIR, `${newId}.sb3`));
         } catch (e) {
           console.warn('复制 sb3 失败', e.message);
         }
@@ -710,7 +743,7 @@ function buildApi(r) {
       .map(assetView);
   });
 
-  r.post('/api/assets', ['admin', 'teacher'], (ctx) => {
+  r.post('/api/assets', ['admin', 'teacher'], async (ctx) => {
     const kind = normalizeKind(ctx.body.kind);
     if (!ASSET_KINDS.includes(kind)) throw new HttpError(400, '素材类型只能是角色、背景或声音');
     const name = String(ctx.body.name || '').trim();
@@ -746,7 +779,7 @@ function buildApi(r) {
     if (dup) throw new HttpError(409, `该素材已存在：${dup.name}`);
     const file = `${md5}.${ext}`;
     const target = path.join(UPLOADS, file);
-    if (!fs.existsSync(target)) fs.writeFileSync(target, buf);
+    if (!fs.existsSync(target)) await fs.promises.writeFile(target, buf);
 
     const info = probe(buf, ext);
     let rate = Number(ctx.body.rate) || info.rate || 0;
@@ -810,12 +843,12 @@ function buildApi(r) {
 
   // ---------- 图片上传（作业插图 / 公告配图） ----------
   // 前端把文件读成 dataURL 提交，这里落盘并返回站内 URL，可直接写进 Markdown：![](url)
-  r.post('/api/uploads/image', ['admin', 'teacher'], (ctx) => {
+  r.post('/api/uploads/image', ['admin', 'teacher'], async (ctx) => {
     const dataUrl = String((ctx.body && ctx.body.dataUrl) || '');
     if (!/^data:image\/(png|jpeg|jpg|gif|webp|svg\+xml);base64,/i.test(dataUrl)) {
       throw new HttpError(400, '只支持 PNG / JPG / GIF / WebP / SVG 图片');
     }
-    return { url: saveDataUrl(dataUrl, 'img') };
+    return { url: await saveDataUrl(dataUrl, 'img') };
   });
 
   // ---------- 官方 Scratch 素材库对接 ----------
@@ -908,7 +941,7 @@ function buildApi(r) {
     }
 
     // 2) 官方素材：本地镜像 → 回源抓取并落盘
-    const got = mirror.getLocal(file) || (await mirror.getAsset(file));
+    const got = await mirror.getAsset(file);
     if (!got) throw new HttpError(404, '素材不存在');
     return sendAsset(ctx, got.buf, mirror.mimeOf(got.ext), got.cached ? 'public, max-age=604800, immutable' : 'public, max-age=86400');
   });
@@ -956,9 +989,12 @@ function buildApi(r) {
   });
 
   r.get('/api/classes/:id/students', ['admin', 'teacher'], (ctx) => {
+    const c = db.prepare('SELECT id,teacher_id FROM classes WHERE id = ?').get(Number(ctx.params.id));
+    if (!c) throw new HttpError(404, '班级不存在');
+    if (ctx.user.role === 'teacher' && c.teacher_id !== ctx.user.id) throw new HttpError(403, '无权查看该班级');
     return db
       .prepare('SELECT id,username,nickname,avatar,status,created_at FROM users WHERE class_id = ? ORDER BY id')
-      .all(Number(ctx.params.id));
+      .all(c.id);
   });
 
   // ---------- 作业 ----------
@@ -1040,6 +1076,7 @@ function buildApi(r) {
       a.mySubmission = db.prepare('SELECT s.*, p.title project_title FROM submissions s LEFT JOIN projects p ON p.id=s.project_id WHERE s.assignment_id = ? AND s.student_id = ?').get(a.id, u.id) || null;
       a.work = workOf(a.id, u.id);
     } else {
+      if (u.role !== 'admin' && a.teacher_id !== u.id) throw new HttpError(403, '无权查看这份作业');
       a.submissions = db
         .prepare(
           `SELECT s.*, u.nickname, u.username, p.title project_title
@@ -1053,7 +1090,7 @@ function buildApi(r) {
   });
 
   // 「去完成」：为学生准备（或复用）这份作业的创作草稿，前端拿到 id 后跳进对应编辑器
-  r.post('/api/assignments/:id/start', 'any', (ctx) => {
+  r.post('/api/assignments/:id/start', 'any', async (ctx) => {
     const u = ctx.user;
     if (u.role !== 'student') throw new HttpError(403, '只有学生可以从作业入口进入创作');
     const a = db.prepare('SELECT * FROM assignments WHERE id = ?').get(Number(ctx.params.id));
@@ -1076,7 +1113,7 @@ function buildApi(r) {
     const projectId = Number(info.lastInsertRowid);
     if (type === 'scratch') {
       try {
-        fs.writeFileSync(path.join(SB3_DIR, `${projectId}.sb3`), require('./seed-scratch').starterSb3());
+        await fs.promises.writeFile(path.join(SB3_DIR, `${projectId}.sb3`), require('./seed-scratch').starterSb3());
       } catch (e) {
         console.warn('作业起始工程生成失败', e.message);
       }
@@ -1160,20 +1197,25 @@ function buildApi(r) {
         )
         .all(u.id);
     }
-    const cond = ctx.query.assignmentId ? 's.assignment_id = ?' : '1=1';
-    const args = ctx.query.assignmentId ? [Number(ctx.query.assignmentId)] : [];
+    const cond = [];
+    const args = [];
+    if (u.role === 'teacher') { cond.push('a.teacher_id = ?'); args.push(u.id); }
+    if (ctx.query.assignmentId) { cond.push('s.assignment_id = ?'); args.push(Number(ctx.query.assignmentId)); }
     return db
       .prepare(
         `SELECT s.*, u.nickname, a.title assignment_title, p.title project_title, p.type
          FROM submissions s JOIN users u ON u.id=s.student_id JOIN assignments a ON a.id=s.assignment_id
-         LEFT JOIN projects p ON p.id=s.project_id WHERE ${cond} ORDER BY s.updated_at DESC LIMIT 200`
+         LEFT JOIN projects p ON p.id=s.project_id ${cond.length ? 'WHERE ' + cond.join(' AND ') : ''} ORDER BY s.updated_at DESC LIMIT 200`
       )
       .all(...args);
   });
 
   r.patch('/api/submissions/:id', ['teacher', 'admin'], (ctx) => {
-    const s = db.prepare('SELECT * FROM submissions WHERE id = ?').get(Number(ctx.params.id));
+    const s = db
+      .prepare('SELECT s.*, a.teacher_id FROM submissions s JOIN assignments a ON a.id = s.assignment_id WHERE s.id = ?')
+      .get(Number(ctx.params.id));
     if (!s) throw new HttpError(404, '提交记录不存在');
+    if (ctx.user.role !== 'admin' && s.teacher_id !== ctx.user.id) throw new HttpError(403, '无权批改这份作业');
     const score = ctx.body.score;
     if (score !== undefined && score !== null && (Number(score) < 0 || Number(score) > 100)) throw new HttpError(400, '分数范围 0-100');
     db.prepare('UPDATE submissions SET score = ?, feedback = ?, status = ?, updated_at = ? WHERE id = ?').run(

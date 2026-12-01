@@ -4,6 +4,16 @@
 
 原项目是 Spring Boot + Vue(jeecg-boot) + MySQL + Redis + 七牛云的重型部署，本地跑起来成本高；本项目目标是把核心闭环做成 **clone 下来一条命令就能跑**。
 
+## 本次升级：纸上编程探险
+
+- 全站视觉重塑为「纸质编程探险地图 + 实体积木工坊」，面向 6–9 岁，保留全部路由和业务功能。
+- 首页按路由加载，请求数 26 → 11，传输体积 1,597,138 B → 111,695 B，FCP 504 ms → 120–159 ms。
+- Scratch GUI 的 gzip 响应 p50 685 ms → 21 ms；字体 1.5MB → 75KB。
+- 新增保存竞态保护、重复提交保护、路由取消、评论局部更新、播放器清理、SB3 流式上传下载。
+- 部署后运行一次 `npm run precompress`；测试运行 `npm test`。
+
+详见 [UI 方案](docs/ui-redesign.md)、[性能报告](docs/performance.md)、[验收清单](docs/upgrade-verification.md)。
+
 ---
 
 ## 快速开始
@@ -338,7 +348,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now codecamp
 - **切换入口**：站点头部右侧的 🖥 / ☀️ / 🌙 按钮，点一下在「跟随系统 → 浅色 → 深色」之间轮换，选择记在 `localStorage.cc_theme`。
 - **不闪白**：`<head>` 里有一段同步内联脚本，在样式表生效前就按 `localStorage` + `prefers-color-scheme` 写好 `data-theme`，所以深色下刷新不会先闪一下白屏。
 - **实现**：只有一套 CSS 变量（`--bg / --surface / --text / --border / --hover / --brand-soft / --code-bg` …），`[data-theme='dark']` 覆盖同名变量，组件不写死颜色；`theme-color` 也随主题同步，手机地址栏颜色跟着变。
-- **设计语言（v1.3 起）**：中性灰阶（zinc）做骨架，只留一个靛蓝 `#4f46e5` 作点缀，主按钮改为墨黑/深色反白（`--ink` / `--ink-text` / `--ink-hover`）；统一 14px 圆角、细边框、浅阴影、60px 顶栏，去掉彩色渐变与重投影。
+- **设计语言（本轮）**：纸质编程探险地图 + 实体积木工坊；纸张米白、地图青绿、图章红、积木黄，10–26px 不对称圆角、2px 墨线、硬偏移阴影；深色模式为夜间地图。拒绝紫粉渐变、通用 SaaS 仪表盘和无意义玻璃拟态。
 - **系统主题运行中变化**：`matchMedia('(prefers-color-scheme: dark)')` 监听 change 事件，处于「跟随系统」时自动重绘，不用刷新。
 
 ---
@@ -351,13 +361,13 @@ sudo systemctl daemon-reload && sudo systemctl enable --now codecamp
 
 - 单文件 SQLite（`node:sqlite`），`WAL` + `synchronous=NORMAL` + `temp_store=MEMORY` + `mmap_size=128MB` + `cache_size=20MB`，读写不互相阻塞，事务不反复 fsync。
 - **prepared statement 缓存**：`db.prepare()` 包了一层 Map 缓存（上限 400 条），同一 SQL 只编译一次——热点接口的 SQL 编译开销直接归零。
-- **18 条覆盖索引**对齐四条主查询路径（列表、详情、计数、鉴权），点赞数/评论数用索引子查询实时算，不维护冗余计数列。
+- **21 条覆盖索引**对齐列表、详情、计数、鉴权、班级与提交查询，点赞数/评论数用索引子查询实时算，不维护冗余计数列。
 - **写放大治理**：浏览量在内存 Map 里累加，每 5 秒合并成一个事务落库；进程退出（SIGINT/SIGTERM）前 `flushViews()` 兜底，退出时再做一次 `wal_checkpoint(TRUNCATE)` 把 WAL 收回去。
 
 **HTTP**
 
 - **ETag + `If-None-Match`**：静态资源二次访问返回 `304`，body 长度为 0。
-- **按 mtime 缓存的 gzip**：只压缩 >1KB 的文本资源，压缩结果缓存在内存（上限 12MB，文件改动自动失效）。`app.css` 从 51KB 压到约 10.7KB，`app.js`、各视图模块同理。
+- **预压缩 + 有界缓存 gzip**：`npm run precompress` 为 >128KB 的文本资源生成 `.gz` sidecar，大文件直接流式返回；小文本按 mtime 使用内存缓存（上限 12MB）。`app.css` 从 80KB 压到约 15KB。
 - **JSON 只在大响应时压缩**（>2KB），小接口不为省几十字节白跑一次 deflate。
 - **路由分桶**：按「方法 + 二级路径」分桶，一个请求只跑同桶里的几条正则，不再遍历全表。
 - **进程内缓存**：鉴权用户 10 秒、站点统计 20 秒、素材库 JSON 常驻内存（写操作主动失效），登录态校验不再每个请求查一次库。
@@ -367,7 +377,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now codecamp
 
 - 原生 ES Module，**没有打包器、没有运行时框架**：浏览器直接加载模块，首屏只解析用到的部分。
 - 视图按需加载（每个后台/页面一个模块），Markdown 渲染器 6KB 自研，不引第三方库。
-- 图片 `loading="lazy"`，列表分页（默认 20/页），避免一次拉全表。
+- 图片 `loading="lazy"`，列表分页（默认 24/页），避免一次拉全表。
 
 **实测（本机，127.0.0.1，20 并发）**
 
@@ -375,7 +385,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now codecamp
 |---|---|
 | 混合请求（首页 / CSS / JS / 接口） | 1600 请求全部成功，约 **1085 QPS**，平均 0.92ms |
 | 进程内存（空载，含 Python 运行环境探测） | RSS ≈ **55MB**，堆已用 ≈ **7MB** |
-| `app.css` 传输 | 51KB → gzip 10.7KB；再次访问 `304`、0 字节 |
+| `app.css` 传输 | 80KB → gzip 约 15KB；再次访问 `304`、0 字节 |
 
 
 ---
@@ -385,7 +395,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now codecamp
 | 层 | 实现 |
 |---|---|
 | 服务端 | Node.js 原生 `http`，无任何 npm 依赖 |
-| 数据库 | `node:sqlite`（内置单文件，WAL + 语句缓存 + 18 条索引），SQL 全部使用参数绑定 |
+| 数据库 | `node:sqlite`（内置单文件，WAL + 语句缓存 + 21 条索引），SQL 全部使用参数绑定 |
 | 缓存 | 进程内 Map（用户 10s / 站点 20s / 素材库常驻）+ 浏览量内存累加、5 秒批量落库 |
 | 鉴权 | scrypt 加盐口令 + HMAC-SHA256 签名 Token（7 天有效） |
 | 前端 | 原生 ES Module 多页应用 + hash 路由，无构建步骤、无框架 |

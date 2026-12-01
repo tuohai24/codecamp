@@ -1,19 +1,21 @@
 import { api, state } from '../api.js';
-import { avatarHtml, esc, timeAgo, toast, typeIcon, typeLabel } from '../ui.js';
+import { avatarHtml, commentListHtml, esc, timeAgo, toast, typeIcon, typeLabel, withPending } from '../ui.js';
 import { mountPlayer } from '../scratch/player.js';
 import { copyText, openShareDialog } from '../share.js';
 
-export async function render(root, { params, query = {} }) {
+export async function render(root, { params, query = {}, signal }) {
   const id = Number(params.id);
-  const p = await api('/projects/' + id);
-  const comments = await api(`/projects/${id}/comments`);
+  const [p, comments] = await Promise.all([
+    api('/projects/' + id, { signal }),
+    api(`/projects/${id}/comments`, { signal }),
+  ]);
   const isPython = p.type === 'python';
   const code = isPython ? (p.data.code || '') : '';
 
   root.innerHTML = `
   <div class="container page">
     <div class="row wrap" style="margin-bottom:14px;gap:8px">
-      <a class="btn ghost sm" href="#/explore">← 回到作品乐园</a>
+      <a class="btn ghost sm" href="#/explore">← 回到作品地图</a>
       ${p.isOwner || (state.user && state.user.role === 'admin') ? `<a class="btn ghost sm" href="/studio/${isPython ? 'python' : 'scratch'}.html?id=${p.id}">✏️ 编辑作品</a><button class="btn ghost sm" data-share>🔗 分享</button>` : ''}
       ${!p.published ? '<span class="pill amber">未发布</span>' : ''}
     </div>
@@ -45,33 +47,17 @@ export async function render(root, { params, query = {} }) {
         </div>
 
         <div class="panel" style="margin-top:18px">
-          <h2 style="font-size:15px;margin-bottom:8px">评论 ${comments.length}</h2>
+          <h2 style="font-size:15px;margin-bottom:8px">评论 <span id="comment-count">${comments.length}</span></h2>
           ${
             state.user
               ? `<div class="row" style="margin-bottom:14px;align-items:flex-start">
                   ${avatarHtml(state.user)}
-                  <div style="flex:1"><textarea id="comment-input" placeholder="说点什么鼓励一下…" maxlength="300" style="min-height:64px"></textarea></div>
+                  <div style="flex:1"><textarea id="comment-input" aria-label="写评论" placeholder="说点什么鼓励一下…" maxlength="300" style="min-height:64px"></textarea></div>
                   <button class="btn primary sm" id="send-comment" style="margin-top:6px">发送</button>
                 </div>`
               : `<div class="muted tiny" style="margin-bottom:12px"><a href="#/login" style="color:var(--link)">登录</a> 后可以评论</div>`
           }
-          <div id="comment-list">
-            ${
-              comments.length
-                ? comments
-                    .map(
-                      (c) => `<div class="comment">
-                        ${avatarHtml({ nickname: c.nickname, avatar: c.avatar })}
-                        <div class="grow">
-                          <div class="meta"><b style="color:var(--text)">${esc(c.nickname)}</b><span>${timeAgo(c.created_at)}</span></div>
-                          <div class="content">${esc(c.content)}</div>
-                        </div>
-                      </div>`
-                    )
-                    .join('')
-                : '<div class="muted tiny">还没有评论，来抢沙发～</div>'
-            }
-          </div>
+          <div id="comment-list">${commentListHtml(comments)}</div>
         </div>
       </div>
 
@@ -95,7 +81,7 @@ export async function render(root, { params, query = {} }) {
           </div>
         </div>
         <div class="card" style="padding:18px;margin-top:16px">
-          <h3 style="font-size:14px;margin-bottom:8px">🎯 试一试</h3>
+          <h3 style="font-size:14px;margin-bottom:8px">试一试这件作品</h3>
           <div class="tiny muted" style="line-height:1.8">
             ${isPython ? '点「运行代码」可以看真实的运行结果，包括 turtle 绘图。' : '点「运行」然后按方向键、点角色，看看会发生什么。'}
           </div>
@@ -105,16 +91,17 @@ export async function render(root, { params, query = {} }) {
   </div>`;
 
   // 点赞
-  root.querySelector('#like-btn').addEventListener('click', async (e) => {
+  root.querySelector('#like-btn').addEventListener('click', (e) => {
     if (!state.user) return (location.hash = '#/login');
-    try {
-      const res = await api(`/projects/${id}/like`, { method: 'POST' });
-      e.currentTarget.textContent = res.liked ? '❤ 已点赞' : '🤍 点赞';
-      e.currentTarget.className = 'btn grow ' + (res.liked ? 'danger' : 'ghost');
-      root.querySelector('#like-count').textContent = res.likes;
-    } catch (err) {
-      toast(err.message, 'err');
-    }
+    const btn = e.currentTarget;
+    return withPending(btn, async () => {
+      try {
+        const res = await api(`/projects/${id}/like`, { method: 'POST' });
+        btn.textContent = res.liked ? '❤ 已点赞' : '🤍 点赞';
+        btn.className = 'btn grow ' + (res.liked ? 'danger' : 'ghost');
+        root.querySelector('#like-count').textContent = res.likes;
+      } catch (err) { toast(err.message, 'err'); }
+    }, '');
   });
 
   root.querySelectorAll('[data-share]').forEach((btn) =>
@@ -130,28 +117,35 @@ export async function render(root, { params, query = {} }) {
 
   const sendBtn = root.querySelector('#send-comment');
   if (sendBtn) {
-    sendBtn.addEventListener('click', async () => {
+    sendBtn.addEventListener('click', () => {
       const input = root.querySelector('#comment-input');
       const content = input.value.trim();
       if (!content) return;
-      try {
-        await api(`/projects/${id}/comments`, { method: 'POST', body: { content } });
-        input.value = '';
-        await render(root, { params });
-      } catch (e) {
-        toast(e.message, 'err');
-      }
+      return withPending(sendBtn, async () => {
+        try {
+          await api(`/projects/${id}/comments`, { method: 'POST', body: { content } });
+          const latest = await api(`/projects/${id}/comments`);
+          input.value = '';
+          root.querySelector('#comment-list').innerHTML = commentListHtml(latest);
+          root.querySelector('#comment-count').textContent = latest.length;
+          toast('鼓励便签已经贴好啦', 'ok');
+        } catch (e) { toast(e.message, 'err'); }
+      }, '正在贴便签…');
     });
   }
 
   // Scratch 运行（官方 VM 播放 sb3）
+  let player = null;
+  let autoStart = null;
+  let shareTimer = null;
   if (!isPython) {
     const slot = root.querySelector('#player-slot');
     try {
-      const player = await mountPlayer(slot, { projectId: id });
+      player = await mountPlayer(slot, { projectId: id, signal });
+      if (signal.aborted) { player.destroy(); throw new DOMException('Navigation cancelled', 'AbortError'); }
       root.querySelector('#run-sc').addEventListener('click', () => player.start());
       root.querySelector('#stop-sc').addEventListener('click', () => player.stop());
-      setTimeout(() => player.start(), 500);
+      autoStart = setTimeout(() => player.start(), 500);
     } catch (e) {
       slot.innerHTML = `<div class="empty" style="padding:48px 16px">
         <div class="icon">🎬</div>
@@ -188,6 +182,11 @@ export async function render(root, { params, query = {} }) {
 
   // 刚发布完跳到详情页时直接把分享设置弹出来
   if (query.share === '1' && (p.isOwner || (state.user && state.user.role === 'admin'))) {
-    setTimeout(() => openShareDialog(p.id), 500);
+    shareTimer = setTimeout(() => openShareDialog(p.id), 500);
   }
+  return () => {
+    clearTimeout(autoStart);
+    clearTimeout(shareTimer);
+    player?.destroy();
+  };
 }

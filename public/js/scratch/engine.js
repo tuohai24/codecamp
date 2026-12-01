@@ -59,14 +59,14 @@ export function createEngine(canvas, { interactive = true } = {}) {
   vm.setCompatibilityMode(true);
   vm.setTurboMode(false);
   vm.start();
-  if (interactive) attachInput(vm, canvas);
-  return { vm, storage, renderer };
+  const detachInput = interactive ? attachInput(vm, canvas) : () => {};
+  return { vm, storage, renderer, detachInput };
 }
 
 /** 加载 sb3 作品包（fetch 后交给官方 VM 解析） */
-export async function loadSb3(vm, url) {
+export async function loadSb3(vm, url, { signal } = {}) {
   const headers = state.token ? { Authorization: 'Bearer ' + state.token } : {};
-  const res = await fetch(url, { headers });
+  const res = await fetch(url, { headers, signal });
   if (!res.ok) {
     let msg = `作品加载失败 (${res.status})`;
     try {
@@ -91,29 +91,34 @@ export function attachInput(vm, canvas) {
       canvasHeight: STAGE_H,
     };
   };
-  canvas.addEventListener('pointermove', (e) => {
-    vm.postIOData('mouse', { ...toStage(e), isDown: e.buttons === 1 });
-  });
-  canvas.addEventListener('pointerdown', (e) => {
+  const pointerMove = (e) => vm.postIOData('mouse', { ...toStage(e), isDown: e.buttons === 1 });
+  const pointerDown = (e) => {
     canvas.setPointerCapture?.(e.pointerId);
     vm.postIOData('mouse', { ...toStage(e), isDown: true, isDownNew: true });
-  });
-  canvas.addEventListener('pointerup', (e) => {
-    vm.postIOData('mouse', { ...toStage(e), isDown: false });
-  });
-  canvas.addEventListener('pointerleave', (e) => {
-    vm.postIOData('mouse', { ...toStage(e), isDown: false });
-  });
+  };
+  const pointerUp = (e) => vm.postIOData('mouse', { ...toStage(e), isDown: false });
+  canvas.addEventListener('pointermove', pointerMove);
+  canvas.addEventListener('pointerdown', pointerDown);
+  canvas.addEventListener('pointerup', pointerUp);
+  canvas.addEventListener('pointerleave', pointerUp);
 
   const blockKeys = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' ']);
-  window.addEventListener('keydown', (e) => {
+  const keyDown = (e) => {
     if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
     vm.postIOData('keyboard', { key: e.key, isDown: true });
     if (blockKeys.has(e.key)) e.preventDefault();
-  });
-  window.addEventListener('keyup', (e) => {
-    vm.postIOData('keyboard', { key: e.key, isDown: false });
-  });
+  };
+  const keyUp = (e) => vm.postIOData('keyboard', { key: e.key, isDown: false });
+  window.addEventListener('keydown', keyDown);
+  window.addEventListener('keyup', keyUp);
+  return () => {
+    canvas.removeEventListener('pointermove', pointerMove);
+    canvas.removeEventListener('pointerdown', pointerDown);
+    canvas.removeEventListener('pointerup', pointerUp);
+    canvas.removeEventListener('pointerleave', pointerUp);
+    window.removeEventListener('keydown', keyDown);
+    window.removeEventListener('keyup', keyUp);
+  };
 }
 
 function svgBox(text) {

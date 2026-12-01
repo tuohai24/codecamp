@@ -1,15 +1,6 @@
 import { api, state, loadMe, loadSite, logout } from './api.js';
-import { avatarHtml, esc, modal, toast } from './ui.js';
+import { avatarHtml, closeAllModals, esc, initOfflineBanner, loading, modal, toast, withPending } from './ui.js';
 import { initTheme, themeButton } from './theme.js';
-import { render as renderHome } from './views/home.js';
-import { render as renderExplore } from './views/explore.js';
-import { render as renderProject } from './views/project.js';
-import { render as renderAuth } from './views/auth.js';
-import { render as renderMe } from './views/me.js';
-import { render as renderTeacher } from './views/teacher.js';
-import { render as renderAdmin } from './views/admin.js';
-import { render as renderUser } from './views/user.js';
-import { render as renderShare } from './views/share.js';
 
 const view = document.getElementById('view');
 window.__ccToast = toast;
@@ -22,16 +13,16 @@ function parseHash() {
 }
 
 const routes = [
-  { re: /^\/$/, fn: renderHome },
-  { re: /^\/explore$/, fn: renderExplore },
-  { re: /^\/p\/(\d+)$/, fn: renderProject, keys: ['id'] },
-  { re: /^\/s\/([A-Za-z0-9_-]{4,32})$/, fn: renderShare, keys: ['token'] },
-  { re: /^\/login$/, fn: renderAuth },
-  { re: /^\/me$/, fn: renderMe, auth: true },
-  { re: /^\/student$/, fn: renderMe, auth: true },
-  { re: /^\/teacher$/, fn: renderTeacher, roles: ['teacher', 'admin'] },
-  { re: /^\/admin$/, fn: renderAdmin, roles: ['admin'] },
-  { re: /^\/u\/(\d+)$/, fn: renderUser, keys: ['author'] },
+  { re: /^\/$/, load: () => import('./views/home.js') },
+  { re: /^\/explore$/, load: () => import('./views/explore.js') },
+  { re: /^\/p\/(\d+)$/, load: () => import('./views/project.js'), keys: ['id'] },
+  { re: /^\/s\/([A-Za-z0-9_-]{4,32})$/, load: () => import('./views/share.js'), keys: ['token'] },
+  { re: /^\/login$/, load: () => import('./views/auth.js') },
+  { re: /^\/me$/, load: () => import('./views/me.js'), auth: true },
+  { re: /^\/student$/, load: () => import('./views/me.js'), auth: true },
+  { re: /^\/teacher$/, load: () => import('./views/teacher.js'), roles: ['teacher', 'admin'] },
+  { re: /^\/admin$/, load: () => import('./views/admin.js'), roles: ['admin'] },
+  { re: /^\/u\/(\d+)$/, load: () => import('./views/user.js'), keys: ['author'] },
 ];
 
 const ROLE_HOME = { admin: '#/admin', teacher: '#/teacher', student: '#/student' };
@@ -83,30 +74,33 @@ function renderHeader() {
   });
 }
 
-async function createProject(type) {
+async function createProject(type, button) {
   if (!state.user) {
     toast('请先登录后再创作', 'err');
     location.hash = '#/login';
     return;
   }
-  try {
-    const p = await api('/projects', { method: 'POST', body: { type } });
-    location.href = `/studio/${type === 'python' ? 'python' : 'scratch'}.html?id=${p.id}`;
-  } catch (e) {
-    toast(e.message, 'err');
-  }
+  const run = async () => {
+    try {
+      const p = await api('/projects', { method: 'POST', body: { type } });
+      location.href = `/studio/${type === 'python' ? 'python' : 'scratch'}.html?id=${p.id}`;
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  };
+  return button ? withPending(button, run, '正在准备…') : run();
 }
 
 export function openCreateDialog() {
   const m = modal({
     title: '选择创作类型',
     body: `<div class="grid" style="grid-template-columns:1fr 1fr;gap:12px">
-      <div class="card" data-t="scratch" style="padding:18px;cursor:pointer;text-align:center">
+      <div class="card" data-t="scratch" role="button" tabindex="0" style="padding:18px;cursor:pointer;text-align:center">
         <div style="font-size:34px">🐱</div>
         <h3 style="margin:8px 0 4px;font-size:15px">Scratch 积木</h3>
         <div class="tiny muted">拖拽积木，让角色动起来</div>
       </div>
-      <div class="card" data-t="python" style="padding:18px;cursor:pointer;text-align:center">
+      <div class="card" data-t="python" role="button" tabindex="0" style="padding:18px;cursor:pointer;text-align:center">
         <div style="font-size:34px">🐍</div>
         <h3 style="margin:8px 0 4px;font-size:15px">Python 代码</h3>
         <div class="tiny muted">真实运行，可装第三方库</div>
@@ -116,12 +110,16 @@ export function openCreateDialog() {
     okText: '',
     onOk: () => true,
   });
-  m.mask.querySelectorAll('[data-t]').forEach((el) =>
-    el.addEventListener('click', () => {
-      m.close();
-      createProject(el.dataset.t);
-    })
-  );
+  m.mask.querySelectorAll('[data-t]').forEach((el) => {
+    const choose = () => {
+      if (el.getAttribute('aria-busy') === 'true') return;
+      createProject(el.dataset.t, el);
+    };
+    el.addEventListener('click', choose);
+    el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(); }
+    });
+  });
   m.mask.querySelector('[data-ok]').style.display = 'none';
 }
 
@@ -130,8 +128,9 @@ document.getElementById('btn-create').addEventListener('click', (e) => {
   openCreateDialog();
 });
 
-/* ---------- 外观切换 ---------- */
+/* ---------- 外观切换与离线提示 ---------- */
 initTheme();
+initOfflineBanner();
 document.getElementById('theme-slot').appendChild(themeButton());
 
 /* ---------- 移动端导航 ---------- */
@@ -161,62 +160,88 @@ function bindSearch(id) {
 bindSearch('global-search');
 bindSearch('global-search-m');
 
+let routeSeq = 0;
+let routeController = null;
+let viewCleanup = null;
+
 async function route() {
+  const seq = ++routeSeq;
+  routeController?.abort();
+  routeController = new AbortController();
+  if (viewCleanup) {
+    try { viewCleanup(); } catch {}
+    viewCleanup = null;
+  }
   const { path, query } = parseHash();
+  const assertActive = () => {
+    if (seq !== routeSeq || routeController.signal.aborted) throw new DOMException('Navigation cancelled', 'AbortError');
+  };
   setMenu(false);
-  // 换页时收掉上一页还开着的弹窗，避免遮罩留在新页面
-  document.querySelectorAll('.modal-mask').forEach((m) => m.remove());
-  // 分享页是给外部访客看的独立页面，隐藏站点导航条
+  closeAllModals();
   document.body.classList.toggle('share-mode', /^\/s\//.test(path));
   document.body.classList.toggle('dash-mode', /\/(admin|teacher|student|me)$/.test(path));
   renderHeader();
   let matched = null;
   for (const r of routes) {
     const m = path.match(r.re);
-    if (m) {
-      matched = { r, m };
-      break;
-    }
+    if (m) { matched = { r, m }; break; }
   }
   if (!matched) {
-    view.innerHTML = `<div class="container page"><div class="empty"><div class="icon">🧭</div><h3>这里好像没有东西</h3><div class="muted">一起去首页看看吧</div><a class="btn primary" href="#/">回到首页</a></div></div>`;
+    view.innerHTML = `<div class="container page"><div class="empty"><div class="icon">🧭</div><h3>这张地图还没有路线</h3><div class="muted">一起回到出发营地看看吧</div><a class="btn primary" href="#/">回到首页</a></div></div>`;
     return;
   }
   const { r, m } = matched;
   const params = {};
   (r.keys || []).forEach((k, i) => (params[k] = m[i + 1]));
-
-  if (r.auth && !state.user) {
-    location.hash = '#/login';
-    return;
-  }
+  if (r.auth && !state.user) { location.hash = '#/login'; return; }
   if (r.roles && (!state.user || !r.roles.includes(state.user.role))) {
     const roleText = r.roles.includes('admin') && r.roles.includes('teacher') ? '老师或管理员' : r.roles.includes('admin') ? '管理员' : '老师';
     view.innerHTML = `<div class="container page"><div class="empty"><div class="icon">🔒</div><h3>这里需要${roleText}的钥匙</h3><div class="muted">换一个账号登录，就能进来啦</div><a class="btn primary" href="#/login" style="margin-top:12px">去登录</a></div></div>`;
     return;
   }
-
   window.scrollTo({ top: 0 });
+  loading(view, '正在展开探险地图…');
+  view.setAttribute('aria-busy', 'true');
   try {
-    await r.fn(view, { params, query });
+    const mod = await r.load();
+    assertActive();
+    let registeredCleanup = null;
+    const cleanup = await mod.render(view, {
+      params, query, signal: routeController.signal, assertActive,
+      openCreateDialog, rerender: route,
+      onCleanup: (fn) => { if (typeof fn === 'function') registeredCleanup = fn; },
+    });
+    assertActive();
+    viewCleanup = () => {
+      if (registeredCleanup) { try { registeredCleanup(); } catch {} }
+      if (typeof cleanup === 'function') cleanup();
+    };
+    if (!registeredCleanup && typeof cleanup !== 'function') viewCleanup = null;
+    document.title = path === '/' ? (state.site?.name || 'CodeCamp') : `${({ '/explore': '作品地图', '/login': '探险通行证', '/student': '任务日志', '/me': '任务日志', '/teacher': '领队工作台', '/admin': '营地工具柜' })[path] || '作品探险'} · ${state.site?.name || 'CodeCamp'}`;
   } catch (e) {
-    view.innerHTML = `<div class="container page"><div class="empty"><div class="icon">🛠️</div><h3>哎呀，这里没加载出来</h3><div class="muted">${esc(e.message)}</div><button class="btn primary" id="retry-route" style="margin-top:12px">再试一次</button></div></div>`;
+    if (e.name === 'AbortError' || seq !== routeSeq) return;
+    view.innerHTML = `<div class="container page"><div class="empty"><div class="icon">🧭</div><h3>这条路暂时走不通</h3><div class="muted">${esc(e.message)}</div><button class="btn primary" id="retry-route" style="margin-top:12px">重新试试</button></div></div>`;
     view.querySelector('#retry-route')?.addEventListener('click', () => route());
+  } finally {
+    if (seq === routeSeq) view.removeAttribute('aria-busy');
   }
 }
 
 window.addEventListener('hashchange', route);
 
 (async function boot() {
-  try {
-    const site = await loadSite();
+  const [siteResult, meResult] = await Promise.allSettled([loadSite(), loadMe()]);
+  if (siteResult.status === 'fulfilled') {
+    const site = siteResult.value;
     document.getElementById('site-name').textContent = site.name;
     document.title = site.name;
     const ver = document.getElementById('site-ver');
     if (ver) ver.textContent = site.version ? `CodeCamp v${site.version} · 本地部署` : '';
     document.querySelector('.brand')?.setAttribute('title', site.version ? `CodeCamp v${site.version}` : 'CodeCamp');
-  } catch {}
-  await loadMe();
+  }
+  if (meResult.status === 'rejected' && meResult.reason?.code === 'NETWORK_ERROR') {
+    toast(meResult.reason.message, 'err');
+  }
   await route();
 })();
 

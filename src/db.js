@@ -15,7 +15,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { hashPassword } = require('./auth');
 
 const ROOT = path.join(__dirname, '..');
-const DATA_DIR = path.join(ROOT, 'data');
+const DATA_DIR = process.env.CODECAMP_DATA_DIR ? path.resolve(process.env.CODECAMP_DATA_DIR) : path.join(ROOT, 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
 const db = new DatabaseSync(path.join(DATA_DIR, 'codecamp.db'));
@@ -210,11 +210,14 @@ CREATE INDEX IF NOT EXISTS idx_users_class ON users(class_id);
 CREATE INDEX IF NOT EXISTS idx_projects_user ON projects(user_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_projects_pub ON projects(published, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_projects_type ON projects(type);
+CREATE INDEX IF NOT EXISTS idx_projects_pub_type ON projects(published, type, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_classes_teacher ON classes(teacher_id, id);
 CREATE INDEX IF NOT EXISTS idx_likes_project ON likes(project_id);
 CREATE INDEX IF NOT EXISTS idx_comments_project ON comments(project_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_assignments_class ON assignments(class_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_assignments_teacher ON assignments(teacher_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_submissions_assignment ON submissions(assignment_id);
+CREATE INDEX IF NOT EXISTS idx_submissions_assignment_time ON submissions(assignment_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_submissions_student ON submissions(student_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_submissions_project ON submissions(project_id);
 CREATE INDEX IF NOT EXISTS idx_assets_kind ON assets(kind);

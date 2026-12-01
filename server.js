@@ -49,17 +49,17 @@ async function handle(req, res) {
         'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:",
         'Cache-Control': 'public, max-age=604800',
       };
-      if (serveStatic(req, res, path.join(DATA_DIR, 'uploads'), pathname.replace('/uploads', ''), headers)) return;
+      if (await serveStatic(req, res, path.join(DATA_DIR, 'uploads'), pathname.replace('/uploads', ''), headers)) return;
       res.writeHead(404).end('Not Found');
       return;
     }
     if (pathname.startsWith('/chunks/')) {
       // scratch-storage 的 web worker 分块以 /chunks 为 publicPath 加载
-      if (serveStatic(req, res, path.join(PUBLIC, 'vendor', 'scratch', 'chunks'), pathname.replace('/chunks', ''))) return;
+      if (await serveStatic(req, res, path.join(PUBLIC, 'vendor', 'scratch', 'chunks'), pathname.replace('/chunks', ''))) return;
     }
-    if (serveStatic(req, res, PUBLIC, pathname, needsRevalidate(pathname) ? { 'Cache-Control': 'no-cache' } : undefined)) return;
+    if (await serveStatic(req, res, PUBLIC, pathname, needsRevalidate(pathname) ? { 'Cache-Control': 'no-cache' } : undefined)) return;
     // SPA 回退
-    if (!path.extname(pathname) && serveStatic(req, res, PUBLIC, '/index.html')) return;
+    if (!path.extname(pathname) && await serveStatic(req, res, PUBLIC, '/index.html')) return;
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('404 Not Found');
     return;
   }
@@ -87,23 +87,23 @@ async function handle(req, res) {
   }
 
   if (route.opts && route.opts.raw) {
-    ctx.raw = await readBuffer(req, route.opts.limit);
+    if (!route.opts.stream) ctx.raw = await readBuffer(req, route.opts.limit);
   } else if (['POST', 'PATCH', 'PUT', 'DELETE'].includes(method)) {
     ctx.body = await readBody(req);
   }
 
   const result = await route.handler(ctx);
-  if (res.writableEnded) return;
-  sendJson(req, res, 200, result === undefined ? { ok: true } : result);
+  if (res.writableEnded || res.headersSent) return;
+  await sendJson(req, res, 200, result === undefined ? { ok: true } : result);
 }
 
 const server = http.createServer((req, res) => {
-  handle(req, res).catch((err) => {
+  handle(req, res).catch(async (err) => {
     const status = err instanceof HttpError ? err.status : 500;
     if (status >= 500) console.error('[error]', req.method, req.url, err);
     // 5xx 只回一句通用文案，细节留在服务端日志里，避免把栈信息暴露给前端
     const message = status >= 500 ? '服务器内部错误' : err.message || '请求失败';
-    if (!res.headersSent) sendJson(req, res, status, { error: message });
+    if (!res.headersSent) await sendJson(req, res, status, { error: message });
     else res.end();
   });
 });

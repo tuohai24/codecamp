@@ -2,6 +2,7 @@
 node_modules/
 .runtime/
 *.log
+public/**/*.gz
 
 # 本地环境配置（含密钥，绝不入库；模板见 .env.example）
 .env

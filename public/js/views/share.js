@@ -1,6 +1,6 @@
 /* 分享页：#/s/<token> —— 对外展示单个作品，页面按钮由作者在分享设置里挑选 */
 import { api, state } from '../api.js';
-import { avatarHtml, esc, timeAgo, toast, typeIcon, typeLabel } from '../ui.js';
+import { avatarHtml, commentListHtml, esc, timeAgo, toast, typeIcon, typeLabel, withPending } from '../ui.js';
 import { mountPlayer } from '../scratch/player.js';
 import { nativeShare, openShareDialog } from '../share.js';
 
@@ -11,11 +11,11 @@ const BTN_META = {
   remix: { icon: '🎬', label: '一起改编' },
   download: { icon: '⬇', label: '下载作品' },
   fullscreen: { icon: '🖥', label: '全屏试玩' },
-  explore: { icon: '🏠', label: '作品社区' },
+  explore: { icon: '⌂', label: '作品地图' },
   author: { icon: '👤', label: '作者主页' },
 };
 
-export async function render(root, { params }) {
+export async function render(root, { params, signal, rerender }) {
   const token = String(params.token || '');
   let data;
   try {
@@ -24,7 +24,7 @@ export async function render(root, { params }) {
     root.innerHTML = `<div class="container page"><div class="empty" style="padding-top:80px">
       <div class="icon">🔗</div><h3>这个分享链接打不开了</h3>
       <div class="muted">${esc(e.message)}</div>
-      <a class="btn ghost" href="#/explore" style="margin-top:14px">去作品社区看看</a>
+      <a class="btn ghost" href="#/explore" style="margin-top:14px">打开作品地图</a>
     </div></div>`;
     return;
   }
@@ -40,7 +40,7 @@ export async function render(root, { params }) {
   root.innerHTML = `
   <div class="share-page">
     <div class="share-head">
-      <a class="share-brand" href="#/"><span class="logo">🚀</span><span>作品分享</span></a>
+      <a class="share-brand" href="#/"><span class="logo">⚑</span><span>作品分享站</span></a>
       <div class="grow"></div>
       ${isOwner ? `<button class="btn ghost sm" id="share-edit">⚙️ 分享设置</button>` : ''}
       <a class="btn ghost sm" href="#/p/${p.id}">作品详情</a>
@@ -114,37 +114,21 @@ export async function render(root, { params }) {
     </div>
 
     <section class="share-comments" id="share-comments">
-      <div class="share-sec-head"><h2>留言 ${comments.length}</h2><span class="tiny muted">说点鼓励的话，作者会看到</span></div>
+      <div class="share-sec-head"><h2>留言 <span id="share-cmt-title-count">${comments.length}</span></h2><span class="tiny muted">说点鼓励的话，作者会看到</span></div>
       ${
         state.user
           ? `<div class="share-cmt-form">
               ${avatarHtml(state.user)}
-              <textarea id="share-cmt-input" maxlength="300" placeholder="说点什么鼓励一下…"></textarea>
+              <textarea id="share-cmt-input" aria-label="写留言" maxlength="300" placeholder="说点什么鼓励一下…"></textarea>
               <button class="btn primary sm" id="share-cmt-send">发送</button>
             </div>`
           : `<div class="share-login-tip"><a class="btn ghost sm" href="#/login">🔑 登录后留言</a></div>`
       }
-      <div id="share-cmt-list">
-        ${
-          comments.length
-            ? comments
-                .map(
-                  (c) => `<div class="comment">
-                    ${avatarHtml({ nickname: c.nickname, avatar: c.avatar })}
-                    <div class="grow">
-                      <div class="meta"><b style="color:var(--text)">${esc(c.nickname)}</b><span>${timeAgo(c.created_at)}</span></div>
-                      <div class="content">${esc(c.content)}</div>
-                    </div>
-                  </div>`
-                )
-                .join('')
-            : '<div class="muted tiny" style="padding:8px 0">还没有留言，来抢沙发～</div>'
-        }
-      </div>
+      <div id="share-cmt-list">${commentListHtml(comments, '还没有留言，来贴第一张便签吧')}</div>
     </section>
 
     <div class="share-foot">
-      <a href="#/explore">作品社区</a><span>·</span><a href="#/">返回首页</a>
+      <a href="#/explore">作品地图</a><span>·</span><a href="#/">返回首页</a>
       <div class="grow"></div>
       <span class="tiny">分享链接 ${share.views} 次访问</span>
     </div>
@@ -152,14 +136,15 @@ export async function render(root, { params }) {
 
   /* ---------- 播放器 ---------- */
   let player = null;
+  let autoStart = null;
   const runBtn = root.querySelector('#stage-run');
   const stopBtn = root.querySelector('#stage-stop');
 
   if (!isPython) {
     const slot = root.querySelector('#share-player');
     try {
-      player = await mountPlayer(slot, { projectId: p.id, maxWidth: 880 });
-      if (canRun) setTimeout(() => player.start(), 600);
+      player = await mountPlayer(slot, { projectId: p.id, maxWidth: 880, signal });
+      if (canRun) autoStart = setTimeout(() => player.start(), 600);
     } catch (e) {
       slot.innerHTML = `<div class="empty" style="padding:44px 16px"><div class="icon">🎬</div>
         <div style="font-size:13px">${esc(e.message)}</div>
@@ -216,15 +201,14 @@ export async function render(root, { params }) {
       }
       if (act === 'like') {
         if (!state.user) return (location.hash = '#/login');
-        try {
-          const res = await api(`/projects/${p.id}/like`, { method: 'POST' });
-          root.querySelector('#like-count').textContent = res.likes;
-          btn.querySelector('.ico').textContent = res.liked ? '💔' : '❤';
-          toast(res.liked ? '已点赞' : '已取消点赞', 'ok');
-        } catch (e) {
-          toast(e.message, 'err');
-        }
-        return;
+        return withPending(btn, async () => {
+          try {
+            const res = await api(`/projects/${p.id}/like`, { method: 'POST' });
+            root.querySelector('#like-count').textContent = res.likes;
+            btn.querySelector('.ico').textContent = res.liked ? '❤' : '🤍';
+            toast(res.liked ? '已点赞' : '已取消点赞', 'ok');
+          } catch (e) { toast(e.message, 'err'); }
+        }, '');
       }
       if (act === 'comment') {
         root.querySelector('#share-comments').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -233,14 +217,13 @@ export async function render(root, { params }) {
       }
       if (act === 'remix') {
         if (!state.user) return (location.hash = '#/login');
-        try {
-          const res = await api(`/share/${token}/remix`, { method: 'POST' });
-          toast('已复制到你的作品里，开始改编吧', 'ok');
-          setTimeout(() => (location.href = `/studio/${res.type === 'python' ? 'python' : 'scratch'}.html?id=${res.projectId}`), 700);
-        } catch (e) {
-          toast(e.message, 'err');
-        }
-        return;
+        return withPending(btn, async () => {
+          try {
+            const res = await api(`/share/${token}/remix`, { method: 'POST' });
+            toast('已复制到你的作品里，开始改编吧', 'ok');
+            setTimeout(() => (location.href = `/studio/${res.type === 'python' ? 'python' : 'scratch'}.html?id=${res.projectId}`), 700);
+          } catch (e) { toast(e.message, 'err'); }
+        }, '');
       }
       if (act === 'download') {
         if (isPython) {
@@ -284,24 +267,30 @@ export async function render(root, { params }) {
   /* ---------- 留言 ---------- */
   const send = root.querySelector('#share-cmt-send');
   if (send) {
-    send.addEventListener('click', async () => {
+    send.addEventListener('click', () => {
       const input = root.querySelector('#share-cmt-input');
       const content = input.value.trim();
       if (!content) return;
-      send.disabled = true;
-      try {
-        await api(`/projects/${p.id}/comments`, { method: 'POST', body: { content } });
-        input.value = '';
-        await render(root, { params });
-      } catch (e) {
-        toast(e.message, 'err');
-        send.disabled = false;
-      }
+      return withPending(send, async () => {
+        try {
+          await api(`/projects/${p.id}/comments`, { method: 'POST', body: { content } });
+          const latest = await api(`/projects/${p.id}/comments`);
+          input.value = '';
+          root.querySelector('#share-cmt-list').innerHTML = commentListHtml(latest, '还没有留言，来贴第一张便签吧');
+          root.querySelector('#cmt-count').textContent = latest.length;
+          root.querySelector('#share-cmt-title-count').textContent = latest.length;
+          toast('留言便签已经贴好啦', 'ok');
+        } catch (e) { toast(e.message, 'err'); }
+      }, '正在贴便签…');
     });
   }
 
   root.querySelector('#share-edit')?.addEventListener('click', async () => {
-    await openShareDialog(p.id);
-    render(root, { params });
+    const dialog = await openShareDialog(p.id);
+    dialog?.mask.addEventListener('modalclose', () => rerender(), { once: true });
   });
+  return () => {
+    clearTimeout(autoStart);
+    player?.destroy();
+  };
 }
