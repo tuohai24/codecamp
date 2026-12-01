@@ -10,7 +10,7 @@ const BTN_META = {
   comment: { icon: '💬', label: '写留言' },
   remix: { icon: '🎬', label: '一起改编' },
   download: { icon: '⬇', label: '下载作品' },
-  fullscreen: { icon: '⛶', label: '全屏试玩' },
+  fullscreen: { icon: '🖥', label: '全屏试玩' },
   explore: { icon: '🏠', label: '作品社区' },
   author: { icon: '👤', label: '作者主页' },
 };
@@ -40,7 +40,7 @@ export async function render(root, { params }) {
   root.innerHTML = `
   <div class="share-page">
     <div class="share-head">
-      <a class="share-brand" href="#/"><span class="logo">CC</span><span>作品分享</span></a>
+      <a class="share-brand" href="#/"><span class="logo">🚀</span><span>作品分享</span></a>
       <div class="grow"></div>
       ${isOwner ? `<button class="btn ghost sm" id="share-edit">⚙️ 分享设置</button>` : ''}
       <a class="btn ghost sm" href="#/p/${p.id}">作品详情</a>
@@ -63,7 +63,7 @@ export async function render(root, { params }) {
                        : `<button class="btn primary sm" id="stage-run">🏳 运行</button><button class="btn ghost sm" id="stage-stop">⏹ 停止</button>`
                    }
                    <div class="grow"></div>
-                   <button class="btn ghost sm" id="stage-full">⛶ 全屏</button>
+                   <button class="btn ghost sm" id="stage-full">🖥 全屏</button>
                  </div>`
               : ''
           }
@@ -122,7 +122,7 @@ export async function render(root, { params }) {
               <textarea id="share-cmt-input" maxlength="300" placeholder="说点什么鼓励一下…"></textarea>
               <button class="btn primary sm" id="share-cmt-send">发送</button>
             </div>`
-          : `<div class="tiny muted share-login-tip"><a href="#/login">登录</a> 后可以留言</div>`
+          : `<div class="share-login-tip"><a class="btn ghost sm" href="#/login">🔑 登录后留言</a></div>`
       }
       <div id="share-cmt-list">
         ${

@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-<meta name="theme-color" content="#fafafa" />
+<meta name="theme-color" content="#f4f9ff" />
 <script>
   /* 主题引导：在样式生效前定好 light/dark，避免首屏闪白 */
   (function () {
@@ -12,26 +12,27 @@
     var dark = mode === 'dark' || (mode !== 'light' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
     document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
     var m = document.querySelector('meta[name="theme-color"]');
-    if (m) m.setAttribute('content', dark ? '#0b0b0d' : '#fafafa');
+    if (m) m.setAttribute('content', dark ? '#0f1834' : '#f4f9ff');
   })();
 </script>
 <title>Python 创作 · CodeCamp</title>
+<link rel="preload" href="/assets/fonts/ZCOOLKuaiLe-Regular.ttf" as="font" type="font/ttf" crossorigin />
 <link rel="stylesheet" href="/css/app.css" />
 <link rel="stylesheet" href="/vendor/cm/codemirror.css" />
 <link rel="stylesheet" href="/vendor/cm/theme.css" />
 </head>
 <body class="studio">
 <div class="studio-top">
-  <a class="brand studio-brand" href="/" title="返回首页"><span class="logo">CC</span></a>
+  <a class="brand studio-brand" href="/" title="返回首页"><span class="logo">🚀</span></a>
   <input class="name-input" id="title" value="未命名作品" maxlength="40" aria-label="作品名称" />
   <span class="pill" id="save-state">已保存</span>
-  <span class="pill studio-badge" id="py-info">🐍 Python</span>
+  <span class="pill brand studio-badge" id="py-info">🐍 代码编程</span>
   <div class="grow"></div>
   <button class="btn primary sm" id="btn-run" title="运行"><span class="t">▶ 运行</span><span class="i">▶</span></button>
   <button class="btn ghost sm" id="btn-save" title="保存"><span class="t">保存</span><span class="i">💾</span></button>
   <button class="btn sm" id="btn-publish" title="发布"><span class="t">发布</span><span class="i">🚀</span></button>
   <button class="btn ghost sm" id="btn-share" title="分享"><span class="t">分享</span><span class="i">🔗</span></button>
-  <a class="btn ghost sm studio-close" href="/" title="返回">✕</a>
+  <a class="btn ghost sm studio-close" href="/" title="返回首页">← 返回</a>
 </div>
 
 <div class="py-split">

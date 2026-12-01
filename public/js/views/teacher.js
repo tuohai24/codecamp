@@ -289,7 +289,7 @@ async function openGrade(id) {
               <td>${esc(s.nickname)}<div class="tiny muted">@${esc(s.username)}</div></td>
               <td>${
                 sub
-                  ? `<a href="#/p/${sub.project_id}" target="_blank" style="color:var(--brand)">${esc(sub.project_title || '作品 #' + sub.project_id)}</a><div class="tiny muted">${timeAgo(sub.updated_at)}</div>`
+                  ? `<a href="#/p/${sub.project_id}" target="_blank" style="color:var(--link)">${esc(sub.project_title || '作品 #' + sub.project_id)}</a><div class="tiny muted">${timeAgo(sub.updated_at)}</div>`
                   : '<span class="pill">未提交</span>'
               }</td>
               <td><input class="score" type="number" min="0" max="100" value="${sub && sub.score != null ? sub.score : ''}" style="height:32px" ${sub ? '' : 'disabled'} /></td>

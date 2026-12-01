@@ -14,22 +14,22 @@ export async function render(root, { query }) {
   <div class="container page">
     <div class="page-title">
       <div>
-        <h1>作品社区</h1>
-        <div class="sub">看看同学们都在创造什么，点开就能玩</div>
+        <h1>🌈 作品乐园</h1>
+        <div class="sub">看看小伙伴们做了什么，点开就能玩</div>
       </div>
       <div class="row">
-        ${state.user ? `<a class="btn primary" href="/studio/scratch.html">＋ 我也要创作</a>` : `<a class="btn primary" href="#/login?mode=register">注册开始创作</a>`}
+        ${state.user ? `<a class="btn primary" href="/studio/scratch.html">✨ 我也要创作</a>` : `<a class="btn primary" href="#/login?mode=register">🎈 注册开始创作</a>`}
       </div>
     </div>
     <div class="card" style="padding:10px 14px;margin-bottom:18px;display:flex;gap:12px;align-items:center;flex-wrap:wrap">
       <div class="row" id="type-filter">
-        ${[['', '全部'], ['scratch', '🐱 Scratch'], ['python', '🐍 Python']]
+        ${[['', '✨ 全部'], ['scratch', '🧩 积木'], ['python', '🐍 代码']]
           .map(([v, l]) => `<button class="btn sm ${type === v ? 'primary' : 'ghost'}" data-type="${v}">${l}</button>`)
           .join('')}
       </div>
       <div class="grow"></div>
       <div class="row" id="sort-filter">
-        ${[['new', '最新'], ['hot', '最热']].map(([v, l]) => `<button class="btn sm ${sort === v ? 'primary' : 'ghost'}" data-sort="${v}">${l}</button>`).join('')}
+        ${[['new', '🌟 最新'], ['hot', '🔥 最热']].map(([v, l]) => `<button class="btn sm ${sort === v ? 'primary' : 'ghost'}" data-sort="${v}">${l}</button>`).join('')}
       </div>
       ${q ? `<span class="pill brand">搜索：${esc(q)}</span>` : ''}
     </div>
@@ -52,7 +52,7 @@ export async function render(root, { query }) {
 
   function renderList() {
     if (!items.length) {
-      list.innerHTML = `<div class="empty"><div class="icon">🔍</div><h3>没有找到作品</h3><div>换个关键词或类型试试</div></div>`;
+      list.innerHTML = `<div class="empty"><div class="icon">🔍</div><h3>没有找到作品</h3><div>换个关键词，或者看看别的类型吧</div></div>`;
       moreBtn.classList.add('hidden');
       return;
     }

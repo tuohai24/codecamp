@@ -82,7 +82,7 @@ async function overview(body) {
         ${s.topProjects
           .map(
             (p) =>
-              `<tr><td><a href="#/p/${p.id}" style="color:var(--brand)">${esc(p.title)}</a></td>
+              `<tr><td><a href="#/p/${p.id}" style="color:var(--link)">${esc(p.title)}</a></td>
                <td><span class="pill">${p.type === 'python' ? '🐍' : '🐱'}</span></td>
                <td class="tiny muted">👁 ${p.views}</td>
                <td class="tiny muted">${p.published ? '已发布' : '草稿'}</td></tr>`

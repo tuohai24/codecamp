@@ -31,7 +31,7 @@ export function applyMode(mode) {
   const resolved = resolveMode(mode);
   document.documentElement.setAttribute('data-theme', resolved);
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', resolved === 'dark' ? '#0b0b0d' : '#fafafa');
+  if (meta) meta.setAttribute('content', resolved === 'dark' ? '#0f1834' : '#f4f9ff');
   syncButtons(mode);
   return resolved;
 }

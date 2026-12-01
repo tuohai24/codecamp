@@ -129,7 +129,7 @@ export async function mountAssignmentBrief({ projectId, variant = 'scratch', onS
       statusEl.className = 'pill green';
       statusEl.textContent = '已提交';
       submitBtn.textContent = '重新提交';
-      toast('作业已提交，老师可以批改了', 'ok');
+      toast('太棒了，作业已提交！老师可以批改啦', 'ok');
     } catch (e) {
       submitBtn.textContent = label;
       toast(e.message, 'err');

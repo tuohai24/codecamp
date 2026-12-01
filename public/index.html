@@ -12,10 +12,11 @@
     document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
   })();
 </script>
-<meta name="theme-color" content="#fafafa" />
-<title>CodeCamp · 少儿编程学堂</title>
-<meta name="description" content="Scratch + Python 在线创作、作品社区与作业管理平台" />
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='24' fill='%23141417'/><text y='68' x='50' font-size='34' font-weight='700' fill='white' text-anchor='middle' font-family='system-ui'>CC</text></svg>" />
+<meta name="theme-color" content="#f4f9ff" />
+<title>CodeCamp · 少儿编程乐园</title>
+<meta name="description" content="拖积木、写代码，做出自己的小作品：Scratch + Python 少儿编程学习乐园" />
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='%2379b2ff'/><stop offset='1' stop-color='%233f7dfb'/></linearGradient></defs><rect width='100' height='100' rx='26' fill='url(%23g)'/><text x='48' y='70' font-size='48' font-weight='800' text-anchor='middle' fill='white' font-family='system-ui'>C</text><circle cx='79' cy='23' r='9' fill='%23ffbf2f'/></svg>" />
+<link rel="preload" href="/assets/fonts/ZCOOLKuaiLe-Regular.ttf" as="font" type="font/ttf" crossorigin />
 <link rel="stylesheet" href="/css/app.css" />
 </head>
 <body>
@@ -25,22 +26,25 @@
       <span></span><span></span><span></span>
     </button>
     <a class="brand" href="#/">
-      <span class="logo">CC</span>
-      <span id="site-name" class="brand-name">CodeCamp</span>
+      <span class="logo" aria-hidden="true">🚀</span>
+      <span class="brand-text">
+        <span id="site-name" class="brand-name">CodeCamp</span>
+        <span class="brand-sub">小小创造家</span>
+      </span>
     </a>
     <nav class="nav" id="nav">
-      <a href="#/" data-nav="/">首页</a>
-      <a href="#/explore" data-nav="/explore">作品社区</a>
-      <a href="#/explore?type=scratch" data-nav="/explore?type=scratch">Scratch</a>
-      <a href="#/explore?type=python" data-nav="/explore?type=python">Python</a>
+      <a href="#/" data-nav="/">🏠 首页</a>
+      <a href="#/explore" data-nav="/explore">🌈 作品乐园</a>
+      <a href="#/explore?type=scratch" data-nav="/explore?type=scratch">🧩 积木编程</a>
+      <a href="#/explore?type=python" data-nav="/explore?type=python">🐍 代码编程</a>
       <div class="nav-search">
-        <input id="global-search-m" type="search" placeholder="搜索作品、作者…" enterkeyhint="search" />
+        <input id="global-search-m" type="search" placeholder="🔍 搜索作品、作者…" enterkeyhint="search" />
       </div>
     </nav>
     <div class="spacer"></div>
-    <div class="searchbox"><input id="global-search" type="text" placeholder="搜索作品..." /></div>
+    <div class="searchbox"><input id="global-search" type="text" placeholder="🔍 搜索作品…" /></div>
     <div id="theme-slot"></div>
-    <a class="btn primary sm" href="/studio/scratch.html" id="btn-create">＋ 创作</a>
+    <a class="btn primary sm" href="/studio/scratch.html" id="btn-create">✨ 开始创作</a>
     <div id="user-area"></div>
   </div>
 </header>

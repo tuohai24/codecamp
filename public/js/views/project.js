@@ -13,7 +13,7 @@ export async function render(root, { params, query = {} }) {
   root.innerHTML = `
   <div class="container page">
     <div class="row wrap" style="margin-bottom:14px;gap:8px">
-      <a class="btn ghost sm" href="#/explore">← 返回社区</a>
+      <a class="btn ghost sm" href="#/explore">← 回到作品乐园</a>
       ${p.isOwner || (state.user && state.user.role === 'admin') ? `<a class="btn ghost sm" href="/studio/${isPython ? 'python' : 'scratch'}.html?id=${p.id}">✏️ 编辑作品</a><button class="btn ghost sm" data-share>🔗 分享</button>` : ''}
       ${!p.published ? '<span class="pill amber">未发布</span>' : ''}
     </div>
@@ -53,7 +53,7 @@ export async function render(root, { params, query = {} }) {
                   <div style="flex:1"><textarea id="comment-input" placeholder="说点什么鼓励一下…" maxlength="300" style="min-height:64px"></textarea></div>
                   <button class="btn primary sm" id="send-comment" style="margin-top:6px">发送</button>
                 </div>`
-              : `<div class="muted tiny" style="margin-bottom:12px"><a href="#/login" style="color:var(--brand)">登录</a> 后可以评论</div>`
+              : `<div class="muted tiny" style="margin-bottom:12px"><a href="#/login" style="color:var(--link)">登录</a> 后可以评论</div>`
           }
           <div id="comment-list">
             ${

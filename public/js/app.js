@@ -179,7 +179,7 @@ async function route() {
     }
   }
   if (!matched) {
-    view.innerHTML = `<div class="container page"><div class="empty"><div class="icon">🧭</div><h3>页面不存在</h3><a class="btn ghost" href="#/">回到首页</a></div></div>`;
+    view.innerHTML = `<div class="container page"><div class="empty"><div class="icon">🧭</div><h3>这里好像没有东西</h3><div class="muted">一起去首页看看吧</div><a class="btn primary" href="#/">回到首页</a></div></div>`;
     return;
   }
   const { r, m } = matched;
@@ -191,9 +191,8 @@ async function route() {
     return;
   }
   if (r.roles && (!state.user || !r.roles.includes(state.user.role))) {
-    view.innerHTML = `<div class="container page"><div class="empty"><div class="icon">🔒</div><h3>没有访问权限</h3><div class="muted">请使用 ${
-      r.roles.includes('admin') ? '管理员' : '教师'
-    } 账号登录</div><a class="btn ghost" href="#/login" style="margin-top:12px">去登录</a></div></div>`;
+    const roleText = r.roles.includes('admin') && r.roles.includes('teacher') ? '老师或管理员' : r.roles.includes('admin') ? '管理员' : '老师';
+    view.innerHTML = `<div class="container page"><div class="empty"><div class="icon">🔒</div><h3>这里需要${roleText}的钥匙</h3><div class="muted">换一个账号登录，就能进来啦</div><a class="btn primary" href="#/login" style="margin-top:12px">去登录</a></div></div>`;
     return;
   }
 
@@ -201,7 +200,8 @@ async function route() {
   try {
     await r.fn(view, { params, query });
   } catch (e) {
-    view.innerHTML = `<div class="container page"><div class="empty"><div class="icon">💥</div><h3>加载失败</h3><div class="muted">${esc(e.message)}</div></div></div>`;
+    view.innerHTML = `<div class="container page"><div class="empty"><div class="icon">🛠️</div><h3>哎呀，这里没加载出来</h3><div class="muted">${esc(e.message)}</div><button class="btn primary" id="retry-route" style="margin-top:12px">再试一次</button></div></div>`;
+    view.querySelector('#retry-route')?.addEventListener('click', () => route());
   }
 }
 

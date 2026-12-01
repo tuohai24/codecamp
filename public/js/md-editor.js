@@ -17,7 +17,7 @@ export function createMdEditor({ value = '', placeholder = '支持 Markdown：**
       <span class="sep"></span>
       <button type="button" data-cmd="ul" title="无序列表">• 列表</button>
       <button type="button" data-cmd="ol" title="有序列表">1. 列表</button>
-      <button type="button" data-cmd="quote" title="引用">❝</button>
+      <button type="button" data-cmd="quote" title="引用">“引用”</button>
       <button type="button" data-cmd="code" title="行内代码">&lt;/&gt;</button>
       <button type="button" data-cmd="link" title="链接">🔗</button>
       <span class="sep"></span>

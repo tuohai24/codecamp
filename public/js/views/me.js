@@ -39,7 +39,17 @@ export async function render(root, { query }) {
 async function overview(body) {
   const s = await api('/student/overview');
   const pending = Math.max(0, s.assignments - s.submitted);
-  body.innerHTML = `<div class="stat-grid">
+  const pct = s.assignments ? Math.min(100, Math.round((s.submitted / s.assignments) * 100)) : 0;
+  body.innerHTML = `<div class="progress-card">
+      <div class="progress-ring" style="--p:${pct}" aria-label="作业完成度 ${pct}%"><b>${pct}%</b></div>
+      <div class="progress-info">
+        <h3>${pct >= 100 ? '🎉 作业全部完成，太棒啦！' : pct > 0 ? '🌟 继续加油，就快完成啦' : '🚀 先完成第一份小任务吧'}</h3>
+        <p>${s.inClass ? `已提交 ${s.submitted} / ${s.assignments} 份班级作业${pending ? `，还有 ${pending} 份等着你` : ''}` : '还没有加入班级，先去作品乐园逛一逛吧'}</p>
+        <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+      </div>
+    </div>
+
+    <div class="stat-grid">
       ${[
         ['我的作品', s.works, `已发布 ${s.published}`],
         ['收到的赞', s.likes, '来自同学与老师'],
@@ -169,7 +179,7 @@ async function renderHomework(body) {
                 : '<div class="tiny muted" style="margin-top:8px">老师没有填写具体要求</div>'
             }
             ${a.description ? '<button class="link-btn" data-viewhwk="' + a.id + '">查看完整要求（含图片）</button>' : ''}
-            ${hasWork ? `<div class="tiny" style="margin-top:8px;color:var(--brand)">↳ 我的作业作品：${esc(a.work_title)} · ${timeAgo(a.work_updated_at)}</div>` : ''}
+            ${hasWork ? `<div class="tiny" style="margin-top:8px;color:var(--link)">↳ 我的作业作品：${esc(a.work_title)} · ${timeAgo(a.work_updated_at)}</div>` : ''}
           </div>
           <div class="col hw-actions" style="gap:6px;flex:0 0 104px">
             <button class="btn primary sm" data-start="${a.id}">▶ ${startLabel}</button>
@@ -245,7 +255,7 @@ async function openSubmitDialog(assignmentId, type) {
         return false;
       }
       await api(`/assignments/${assignmentId}/submit`, { method: 'POST', body: { projectId: Number(sel.value) } });
-      toast('提交成功', 'ok');
+      toast('太棒了，作品已提交！', 'ok');
       rerender();
       return true;
     },

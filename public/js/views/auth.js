@@ -10,9 +10,9 @@ export async function render(root, { query }) {
     <div class="auth-wrap">
       <div class="auth-card">
         <div class="row" style="gap:10px;margin-bottom:16px">
-          <div class="logo" style="width:38px;height:38px;border-radius:10px;display:grid;place-items:center;background:var(--ink);color:var(--ink-text);font-weight:700">CC</div>
+          <div class="logo" style="width:38px;height:38px;border-radius:10px;display:grid;place-items:center;background:var(--ink);color:var(--ink-text);font-weight:700">🚀</div>
           <div>
-            <h1>${mode === 'login' ? '登录账号' : '注册新账号'}</h1>
+            <h1>${mode === 'login' ? '欢迎回来！' : '加入编程乐园'}</h1>
             <div class="tip" style="margin:0">${esc(site.name || 'CodeCamp 少儿编程学堂')}</div>
           </div>
         </div>
@@ -29,7 +29,7 @@ export async function render(root, { query }) {
         <button class="btn primary lg" id="submit" style="width:100%">${mode === 'login' ? '登录' : '注册并登录'}</button>
 
         <div class="center muted tiny" style="margin-top:16px">
-          ${mode === 'login' ? (site.allowRegister === false ? '' : `还没有账号？<a href="#/login?mode=register" style="color:var(--brand);font-weight:600">立即注册</a>`) : `已有账号？<a href="#/login" style="color:var(--brand);font-weight:600">去登录</a>`}
+          ${mode === 'login' ? (site.allowRegister === false ? '' : `还没有账号？<a href="#/login?mode=register" class="auth-link">立即注册</a>`) : `已有账号？<a href="#/login" class="auth-link">去登录</a>`}
         </div>
 
         ${
