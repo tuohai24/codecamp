@@ -263,6 +263,9 @@ PORT=8080 node server.js
 镜像里已经装好 Node 22 + Python 3（含 venv / pip），运行时数据全部落在 `/data` 一个卷里。
 
 ```bash
+# 构建（仓库根目录；CI 每次提交都会跑一遍构建 + 容器冒烟）
+docker build -t codecamp:1.3.2 .
+
 # 直接跑
 docker run -d --name codecamp -p 3000:3000 \
   -e APP_SECRET="$(openssl rand -hex 32)" \
