@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    name: Node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22.x', '24.x']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: 安装 Python（代码执行相关测试会用到）
+        run: python3 --version
+      - name: 语法检查（服务端 + 前端模块）
+        run: |
+          node --check server.js
+          for f in src/*.js scripts/*.js; do node --check "$f"; done
+          for f in $(git ls-files 'public/js/**/*.js'); do
+            node --input-type=module --check < "$f" || exit 1
+          done
+          for f in $(git ls-files 'miniprogram/**/*.js'); do node --check "$f" || exit 1; done
+      - name: 单元 / 集成测试
+        run: npm test
+        env:
+          # 测试里会启动真实服务；显式给一个密钥，顺便覆盖「显式配置」这条路径
+          APP_SECRET: ci-secret-0123456789abcdef0123456789abcdef

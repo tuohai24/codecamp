@@ -185,9 +185,10 @@ test('未登录访问私有作品接口被拒绝，发布列表保持契约', as
 });
 
 test('教师只能访问自己班级的作业、学生名单与提交记录', async () => {
+  // 作业 2 是 Python 作业：提交 Python 作品（类型不匹配会被 400 拒绝，这是有意的）
   const created = await api('/api/projects', { method: 'POST', token: studentToken, body: { type: 'python' } });
   const workId = created.payload.id;
-  const submitted = await api('/api/assignments/1/submit', {
+  const submitted = await api('/api/assignments/2/submit', {
     method: 'POST', token: studentToken, body: { projectId: workId },
   });
   assert.equal(submitted.res.status, 200);
@@ -201,9 +202,9 @@ test('教师只能访问自己班级的作业、学生名单与提交记录', as
   assert.equal(otherList.res.status, 200);
   assert.deepEqual(otherList.payload, []);
 
-  const otherAssignment = await api('/api/assignments/1', { token: teacher2Token });
+  const otherAssignment = await api('/api/assignments/2', { token: teacher2Token });
   assert.equal(otherAssignment.res.status, 403);
-  const ownAssignment = await api('/api/assignments/1', { token: teacherToken });
+  const ownAssignment = await api('/api/assignments/2', { token: teacherToken });
   assert.equal(ownAssignment.res.status, 200);
 
   const otherStudents = await api('/api/classes/1/students', { token: teacher2Token });

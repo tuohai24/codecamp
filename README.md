@@ -70,7 +70,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 
 ```
 ================================================
-  CodeCamp v1.3.0  管理菜单
+  CodeCamp v1.3.1  管理菜单
 ------------------------------------------------
   状态   运行中（PID 14496）
   地址   http://127.0.0.1:3000
@@ -198,7 +198,7 @@ Windows 把 `./install.sh` 换成 `.\install.ps1`，子命令与参数完全一�
 | 参数 | 说明 |
 |---|---|
 | `--port 8080` | 指定端口（默认 3000） |
-| `--host 127.0.0.1` | 只监听本机（默认 `0.0.0.0`，对外提供服务） |
+| `--host 0.0.0.0` | 监听所有网卡（**默认只监听 `127.0.0.1`**，需要局域网/公网访问时才加） |
 | `--foreground` | 前台运行，`Ctrl+C` 停止，适合调试或容器 |
 | `--no-start` | 只更新代码 / 只体检，不重启（配合 `update`、`repair`） |
 | `--force` | `update` 时丢弃本地改动，强制对齐远端（会打印提示） |
@@ -206,6 +206,7 @@ Windows 把 `./install.sh` 换成 `.\install.ps1`，子命令与参数完全一�
 | `--code` | `repair` 时从官方仓库补齐缺失的代码文件（`data/` 不动） |
 | `--yes` | 缺依赖时自动安装，不再逐项询问 |
 | `--no-install` | 只检查依赖，不自动安装 |
+| `--service` | 安装完成后顺带注册系统服务（Linux systemd / Windows 用 `service print` 打印命令模板） |
 
 ### 方式二：直接运行
 
@@ -224,7 +225,9 @@ PORT=8080 node server.js
 
 > 数据库文件在 `data/codecamp.db`，首次启动自动建表并写入演示数据（含 10 个角色、6 张背景的素材库）。删除 `data/` 即可重置。
 >
-> **部署到公网前请先改掉默认密码**：`./install.sh passwd admin 你的新密码`（teacher / student 同理）。
+> **部署到公网前请先改掉默认密码**：`./install.sh passwd admin`（会隐藏输入；teacher / student 同理），或在「账号设置」里改。
+>
+> 安装 / 更新脚本会自动生成 `.env`（包含随机 `APP_SECRET`），并保护它不被升级覆盖；如果手动部署，也请确保 `.env` 里有 `APP_SECRET`（长度 ≥ 32），否则服务会在 `data/.app-secret` 里自动生成一份。
 
 ### 开机自启（Linux systemd，可选）
 
@@ -238,6 +241,7 @@ After=network.target
 Type=simple
 WorkingDirectory=/opt/codecamp
 ExecStart=/usr/bin/node server.js
+EnvironmentFile=/opt/codecamp/.env
 Environment=PORT=3000
 Environment=HOST=0.0.0.0
 Restart=always
@@ -248,8 +252,13 @@ WantedBy=multi-user.target
 ```
 
 ```bash
+# 让安装器按实际路径生成并注册（推荐，Linux + systemd）：
+./install.sh service install
+# 手动方式：把上面的 unit 存成 /etc/systemd/system/codecamp.service 后
 sudo systemctl daemon-reload && sudo systemctl enable --now codecamp
 ```
+
+> `install.sh install --service` 会在安装完成后自动做这一步；`install.sh service print` 只打印 unit 内容（不是 root 时用），`service remove` 停用并删除。
 
 
 ---
@@ -503,12 +512,15 @@ data/                      运行时数据（sqlite、上传文件、venv、临�
 ## Python 运行说明
 
 - 启动时自动检测解释器（`PYTHON_BIN` 环境变量优先，其次 `python` / `python3` / `py`），并创建 `data/pyenv` 虚拟环境；未检测到 Python 时站点其余功能正常，仅代码执行不可用。
-- 依赖安装在共享 venv 中，**真实生效**，默认走清华镜像（管理后台可改）。
+- 依赖安装在共享 venv 中，**真实生效**：默认只有教师 / 管理员可以装包，学生需要在「站点设置 → 学生安装第三方库」显式打开；同一时刻只允许一个 `pip` 进程，避免并发写坏 venv。默认镜像为阿里云（管理后台可改，失败会自动回退官方源）。
 - 无 GUI 环境下 `tkinter` 不可用，因此内置 `turtle.py` 兼容层：记录路径并输出 `turtle_output.svg`，支持 `forward/right/left/goto/penup/pendown/pencolor/fill/begin_fill/end_fill/circle/dot/write/speed/done` 等常用 API。
-- matplotlib 已预设 `MPLBACKEND=Agg`，`plt.savefig("x.png")` 生成的图片会自动回传前端展示。
-- 执行超时 15s，输出截断 200KB，产物图片自动清理。
+- matplotlib 已预设 `MPLBACKEND=Agg`，`plt.savefig("x.png")` 生成的图片会自动回传前端展示（图片写在临时运行目录，响应后立刻删除）。
+- 执行超时 15s，输出截断 200KB；**没有 stdin，`input()` 会直接 `EOFError`**，交互式示例请改成固定输入或参数。
+- 子进程只拿到白名单环境变量（`PATH` / `LANG` / `HOME` / `TMPDIR` / `PYTHONPATH` 等），**不会**看到 `APP_SECRET`、`WX_SECRET` 或数据库路径以外的东西；POSIX 下还会用 `ulimit` 限制 CPU 时间、虚拟内存（2GB）和单文件大小（32MB）。
+- 并发：默认同时最多 `min(4, CPU/2)` 个 Python 进程，超出排队（上限 60，排队 20s 超时返回 429）。可用 `PY_RUN_CONCURRENCY` / `PY_RUN_QUEUE` 调整。
+- 超时会**整组** `SIGKILL`（子进程自成进程组），不会出现「超时了但请求永远挂着 / 孙进程变孤儿」。
 
-> ⚠️ **安全边界**：代码执行是**教学场景**的真实执行，不是容器级隔离。仅拦截了 `shutil.rmtree` 等明显破坏性调用，不构成沙箱。公网部署请把运行进程放进 Docker / 独立低权限用户，或用 gVisor 类方案隔离；`/api/python/run` 仅登录用户可用且有频率限制。
+> ⚠️ **安全边界**：代码执行是**教学场景**的真实执行，不是容器级隔离，正则黑名单只是「防手滑」，不是安全机制。上面这些措施解决的是「别泄露服务端密钥、别被一次运行拖垮进程」，**不能**阻止用户代码读写服务器文件、发起网络请求。公网部署请把整个服务放进 Docker / 独立低权限用户 / gVisor 等隔离环境，并确保 `data/` 与 `.env` 不在用户代码可读的位置。
 
 ---
 
@@ -521,13 +533,70 @@ data/                      运行时数据（sqlite、上传文件、venv、临�
 
 ---
 
+## 安全与运维
+
+### 令牌签名密钥（必读）
+
+- 首次启动时如果没有 `APP_SECRET`（或仍是示例文件里的占位值），服务会**自动生成** 32 字节随机密钥并写入 `data/.app-secret`（权限 600），重启后登录态不会丢。启动日志会打印密钥来源。
+- 多实例部署请显式设置同一个 `APP_SECRET`（长度 ≥ 32），否则各实例签发的令牌互不认。
+- 备份 `data/` 时请把 `.app-secret` 一起备份；这个文件泄露等于所有人都能伪造管理员令牌。旧版本「没有配置就用固定字符串」的行为已移除。
+
+### 登录态
+
+- 令牌有效期 7 天；剩余不足 6 天时响应头会带 `X-Refresh-Token`，前端自动换新，不会「用着用着突然掉线」。
+- 「退出登录」、改密码、管理员重置密码都会把 `users.token_epoch` +1，**旧令牌立刻失效**（无状态令牌也能真正吊销）。
+
+### 默认账号与演示按钮
+
+- 首次启动会创建 `admin` / `teacher` / `student` 三个演示账号（密码 `123456`）。**登录后请立刻改密码**（账号设置 → 修改密码）；只要 `admin` 还在用默认密码，每次启动都会告警。
+- 正式站点建议在 管理后台 → 站点设置 → 「登录页演示账号按钮」选择**隐藏**。
+- 监听 `0.0.0.0` 时启动日志会额外提醒公网暴露风险。
+
+### 接口限流（内存计数，单实例生效）
+
+| 接口 | 限制 |
+| --- | --- |
+| 登录 | 同 IP 20 次/分，同用户名 6 次/分 |
+| 注册 | 5 次/小时/IP |
+| 微信登录 / 绑定 | 20 / 10 次每分/IP |
+| 评论 / 点赞 | 20 次/分、60 次/分（每用户） |
+| 新建作品 | 30 次/10 分钟（每用户） |
+| 生成分享 / 改编 | 20 次/小时（每用户） |
+| Python 运行 | 40 次/分 + 全局并发队列 |
+| pip 安装 | 3 次/10 分钟 + 全局串行 |
+| 站内素材字节 | 600 次/分/IP |
+
+部署在 Nginx / Caddy 等反向代理后面时，请设置 `TRUST_PROXY=1`，让限流按 `X-Forwarded-For` 里的真实 IP 计算。
+
+### 删除与级联
+
+- 删除作品：连带删除点赞、评论、分享、提交记录、作业草稿关联与 `data/sb3/<id>.sb3`。
+- 删除用户：连带删除其作品（同上）、评论、点赞、提交、作业草稿、分享；其带的班级保留，但 `teacher_id` 置空。
+- 删除班级：连带删除该班作业、提交记录、作业草稿，学生 `class_id` 置空。
+- 用户上传的图片文件（头像 / 作业插图 / 素材）不会随账号删除而删除，因为可能被其它素材按 md5 复用。
+
+### 安全响应头
+
+- 全站：`X-Frame-Options: SAMEORIGIN`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: strict-origin-when-cross-origin`、`Permissions-Policy`。
+- 应用页面（`/`、SPA 路由、`/studio/*.html` 除外）：CSP 只允许同源脚本，禁止外域脚本与 `<object>`；创作页 / 官方宿主页因为要跑 Scratch 引擎（worker + eval）只保留 `X-Frame-Options`。
+- `/uploads/*` 与站内 SVG 素材：额外 `default-src 'none'` 的 CSP，防止上传的 SVG 在站点源上执行脚本。
+- Scratch 宿主页（`/vendor/scratch-gui/host.*`）的 `postMessage` 只接受**同源父窗口**的消息，也只把结果回给同源父窗口，任何站点都无法借用登录态读写作品。
+
+### 数据目录
+
+- 默认数据目录是仓库下的 `data/`；可用 `CODECAMP_DATA_DIR=/path/to/data` 改到别处（数据库、上传、sb3、Python venv、运行目录、密钥文件都会跟着走）。
+
+---
+
 ## 主要接口
 
 ```
 POST /api/auth/login | register          GET/PATCH /api/auth/me
+POST /api/auth/logout                    # 使该账号所有已签发令牌立即失效（token_epoch +1）
 GET  /api/site                           # 站名、标语、统计（20s 内存缓存）
 GET  /api/projects?type=&sort=&q=&mine=  POST /api/projects
 GET/PATCH/DELETE /api/projects/:id       POST /api/projects/:id/like | view | comments
+                                         # /view 记为一次浏览（作者本人不计、同一访问者 10 分钟内去重）
 GET/POST /api/projects/:id/share         # 读取 / 生成作品的分享链接（作者、管理员）
 PATCH/DELETE /api/shares/:id             # 修改分享页标题、留言、按键 / 停止分享
 GET  /api/share/:token                   # 分享页数据（免登录，含 views 自增）
