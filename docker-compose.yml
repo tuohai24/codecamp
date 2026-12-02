@@ -1,0 +1,45 @@
+# CodeCamp · Docker Compose
+#
+#   # 1) 生成一个签名密钥（也可以写进同目录的 .env，compose 会自动读取）
+#   echo "APP_SECRET=$(openssl rand -hex 32)" > .env
+#   # 2) 起服务
+#   docker compose up -d --build
+#   # 3) 打开 http://localhost:3000 （admin / 123456，登录后立刻改密码）
+#
+# 常用：
+#   docker compose logs -f          看日志
+#   docker compose down             停止（数据卷保留）
+#   docker compose exec codecamp node scripts/setup.js passwd admin   改密码
+
+services:
+  codecamp:
+    build:
+      context: .
+    image: codecamp:1.3.2
+    container_name: codecamp
+    restart: unless-stopped
+    # 给服务优雅退出（落库浏览量、清理 Python 运行目录）留时间
+    stop_grace_period: 15s
+    ports:
+      - "${CODECAMP_PORT:-3000}:3000"
+    environment:
+      HOST: 0.0.0.0
+      PORT: "3000"
+      # 强烈建议显式设置：留空则自动生成到数据卷里的 .app-secret
+      APP_SECRET: "${APP_SECRET:-}"
+      # 要接微信小程序时填上（Web 端不需要）
+      WX_APPID: "${WX_APPID:-}"
+      WX_SECRET: "${WX_SECRET:-}"
+      PIP_INDEX: "${PIP_INDEX:-https://mirrors.aliyun.com/pypi/simple}"
+      TZ: "${TZ:-Asia/Shanghai}"
+    volumes:
+      # sqlite、上传素材、sb3 作品、Python venv、运行目录、密钥都在这里
+      - codecamp-data:/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # 健康检查沿用镜像里的 HEALTHCHECK（GET /api/site）
+
+volumes:
+  codecamp-data:

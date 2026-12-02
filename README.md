@@ -8,6 +8,7 @@
   <a href="https://github.com/tuohai24/codecamp/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/tuohai24/codecamp/actions/workflows/ci.yml/badge.svg"></a>
   <img alt="Node" src="https://img.shields.io/badge/node-%E2%89%A522.5-3c873a">
   <img alt="Dependencies" src="https://img.shields.io/badge/runtime%20deps-0-brightgreen">
+  <img alt="Docker" src="https://img.shields.io/badge/docker-ready-2496ED">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-blue">
 </p>
 
@@ -256,6 +257,29 @@ PORT=8080 node server.js
 >
 > 安装 / 更新脚本会自动生成 `.env`（包含随机 `APP_SECRET`），并保护它不被升级覆盖；如果手动部署，也请确保 `.env` 里有 `APP_SECRET`（长度 ≥ 32），否则服务会在 `data/.app-secret` 里自动生成一份。
 
+### 方式三：Docker
+
+仓库自带 [`Dockerfile`](Dockerfile)、[`docker-compose.yml`](docker-compose.yml) 与 [`docker/entrypoint.sh`](docker/entrypoint.sh)：
+镜像里已经装好 Node 22 + Python 3（含 venv / pip），运行时数据全部落在 `/data` 一个卷里。
+
+```bash
+# 直接跑
+docker run -d --name codecamp -p 3000:3000 \
+  -e APP_SECRET="$(openssl rand -hex 32)" \
+  -v codecamp-data:/data --restart unless-stopped codecamp:1.3.2
+
+# 或者用 compose（会读同目录的 .env）
+echo "APP_SECRET=$(openssl rand -hex 32)" > .env
+docker compose up -d --build
+```
+
+- 容器以非 root 用户 `node`（uid 1000）运行，`/data` 存放 SQLite、上传素材、`.sb3`、Python venv 与密钥。
+- 首次启动会创建 Python 虚拟环境（5~10 秒），期间站点可访问，只有「运行代码」要等它就绪。
+- 健康检查走 `GET /api/site`；升级只需 `docker compose up -d --build`，数据卷保留。
+- 完整说明（备份/迁移、环境变量、资源限制、反向代理、离线部署、安全边界）见 **[Docker 部署](docs/docker.md)**。
+
+> 容器不是学生代码的沙箱：Python 代码在容器内以 `node` 用户执行，可读写 `/data`。所以别把第三方密钥塞进同一个容器，需要更强隔离时把代码执行拆成独立容器或用 gVisor。
+
 ### 开机自启（Linux systemd，可选）
 
 ```ini
@@ -491,9 +515,13 @@ sudo systemctl daemon-reload && sudo systemctl enable --now codecamp
 ## 目录结构
 
 ```
-.github/workflows/ci.yml   CI：Node 22/24 语法检查 + npm test
+.github/workflows/ci.yml   CI：Node 22/24 语法检查 + npm test + Docker 构建冒烟
+Dockerfile                 镜像构建（Node 22 + Python 3，非 root 运行，数据在 /data）
+docker-compose.yml         compose 编排（数据卷、环境变量、健康检查）
+docker/entrypoint.sh       容器入口：检查数据目录、补齐子目录、打印关键信息
 tests/                     node:test 测试（http / save-queue / security）
 docs/screenshots/          README 里的界面截图（可随时重新生成）
+docs/docker.md             Docker 部署 / 备份 / 升级 / 排错说明
 install.sh                 一键安装 / 更新 / 卸载（Linux、macOS、Windows Git Bash），缺依赖会询问后自动安装
 install.ps1                同上，Windows PowerShell 版
 scripts/setup.js           安装器实现（install / update / uninstall / start / stop / status / logs / passwd）
@@ -656,6 +684,12 @@ POST /api/python/run                     GET/POST /api/python/packages   # 运�
 ---
 
 ## 版本与更新日志
+
+### v1.3.2 · Docker 部署
+
+- 新增 `Dockerfile` / `docker-compose.yml` / `docker/entrypoint.sh`：Node 22 + Python 3 一体化镜像，非 root 运行，数据全在 `/data` 卷，带健康检查与优雅退出。
+- 新增 [Docker 部署说明](docs/docker.md)：备份与迁移、环境变量、资源限制、反向代理、离线部署、安全边界。
+- CI 增加 Docker 构建 + 容器冒烟（起容器 → `/api/site` → 跑一段 Python → 退出）。
 
 ### v1.3.1 · 安全与稳定性专项
 
