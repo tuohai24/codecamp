@@ -2,6 +2,7 @@ const api = require('../../utils/api');
 const auth = require('../../utils/auth');
 const { imgUrl, timeAgo, typeName } = require('../../utils/format');
 const h5 = require('../../utils/h5');
+const { showError } = require('../../utils/request');
 
 Page({
   data: {
@@ -84,7 +85,9 @@ Page({
       await api.updateProject(id, { published: next });
       wx.showToast({ title: next ? '已发布' : '已取消发布', icon: 'success' });
       this.load();
-    } catch (err) {}
+    } catch (err) {
+      showError(err && err.message, '操作失败');
+    }
   },
 
   remove(e) {
@@ -99,7 +102,9 @@ Page({
           await api.deleteProject(id);
           wx.showToast({ title: '已删除', icon: 'success' });
           this.load();
-        } catch (err) {}
+        } catch (err) {
+          showError(err && err.message, '删除失败');
+        }
       },
     });
   },
@@ -120,7 +125,9 @@ Page({
         try {
           const p = await api.createProject({ type: 'scratch', title: '未命名 Scratch 作品' });
           h5.open(h5.studioUrl(p.id), 'Scratch 创作');
-        } catch (e) {}
+        } catch (e) {
+          showError(e && e.message, '新建作品失败');
+        }
       },
     });
   },

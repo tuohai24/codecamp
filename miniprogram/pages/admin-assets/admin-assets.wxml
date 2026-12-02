@@ -47,8 +47,9 @@
       <text class="muted" bindtap="closeSheet">关闭</text>
     </view>
     <view class="preview">
-      <image src="{{pending.dataUrl}}" mode="aspectFit" class="preview-img" />
+      <image src="{{pending.path}}" mode="aspectFit" class="preview-img" />
     </view>
+    <view class="tip center mb-16" wx:if="{{pending.sizeText}}">已选择图片 · {{pending.sizeText}}</view>
     <view class="field">
       <text class="label">素材名称</text>
       <input class="input" value="{{assetName}}" bindinput="onAssetName" maxlength="30" placeholder="例如：小猫走路" placeholder-class="placeholder" />

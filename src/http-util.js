@@ -121,13 +121,45 @@ function acceptsGzip(req) {
   return Number.isFinite(gzipQ ?? wildcardQ) && (gzipQ ?? wildcardQ ?? 0) > 0;
 }
 
+/* ---------------------------- 安全响应头 ---------------------------- */
+
+// 全站默认头：禁止被外站 iframe（防点击劫持）、禁止 MIME 嗅探、收紧 referrer。
+// Scratch 编辑器宿主页需要被同源 iframe 使用，SAMEORIGIN 正好够用。
+function securityHeaders(extra) {
+  return {
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'SAMEORIGIN',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
+    'Permissions-Policy': 'geolocation=(), payment=(), usb=()',
+    ...(extra || {}),
+  };
+}
+
+// 应用页面（SPA / 创作页）的 CSP：不允许加载外域脚本，但保留 inline/worker/eval，
+// 因为 Scratch 引擎与 CodeMirror 依赖它们。宿主页单独放宽（见 server.js）。
+const APP_CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "media-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "worker-src 'self' blob:",
+  "child-src 'self' blob:",
+  "frame-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'self'",
+].join('; ');
+
 async function sendJson(req, res, status, data) {
   let body = Buffer.from(JSON.stringify(data), 'utf8');
-  const headers = {
+  const headers = securityHeaders({
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
-    'X-Content-Type-Options': 'nosniff',
-  };
+  });
   // 只对大响应压缩，避免小接口白跑一次 deflate 反而更慢
   if (body.length > 2048 && req && acceptsGzip(req)) {
     body = await gzip(body, { level: 6 });
@@ -139,20 +171,35 @@ async function sendJson(req, res, status, data) {
   res.end(body);
 }
 
+/**
+ * 读 JSON 请求体。
+ *
+ * 超限时**不 destroy 连接**：把多余数据继续读掉（丢弃），让 413 响应能真正回到客户端。
+ * 旧实现直接 req.destroy()，浏览器只能看到 "connection reset"，根本读不到「文件过大」。
+ */
 function readBody(req, limit = 30 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
+    let failed = false;
+    const fail = (err) => {
+      if (failed) return;
+      failed = true;
+      // 继续把剩余请求体读掉，避免客户端写阻塞 / 连接被重置
+      req.on('data', () => {});
+      reject(err);
+    };
     req.on('data', (c) => {
+      if (failed) return;
       size += c.length;
       if (size > limit) {
-        reject(new HttpError(413, '请求体过大'));
-        req.destroy();
+        fail(new HttpError(413, `请求体过大（上限 ${Math.round(limit / 1024 / 1024)}MB）`));
         return;
       }
       chunks.push(c);
     });
     req.on('end', () => {
+      if (failed) return;
       if (!chunks.length) return resolve({});
       try {
         resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
@@ -160,7 +207,12 @@ function readBody(req, limit = 30 * 1024 * 1024) {
         reject(new HttpError(400, '请求体不是合法 JSON'));
       }
     });
-    req.on('error', reject);
+    req.on('error', (e) => {
+      if (!failed) {
+        failed = true;
+        reject(e);
+      }
+    });
   });
 }
 
@@ -168,17 +220,31 @@ function readBuffer(req, limit = 40 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
+    let failed = false;
+    const fail = (err) => {
+      if (failed) return;
+      failed = true;
+      req.on('data', () => {});
+      reject(err);
+    };
     req.on('data', (c) => {
+      if (failed) return;
       size += c.length;
       if (size > limit) {
-        reject(new HttpError(413, '文件过大'));
-        req.destroy();
+        fail(new HttpError(413, `文件过大（上限 ${Math.round(limit / 1024 / 1024)}MB）`));
         return;
       }
       chunks.push(c);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks)));
-    req.on('error', reject);
+    req.on('end', () => {
+      if (!failed) resolve(Buffer.concat(chunks));
+    });
+    req.on('error', (e) => {
+      if (!failed) {
+        failed = true;
+        reject(e);
+      }
+    });
   });
 }
 
@@ -235,13 +301,17 @@ async function serveStatic(req, res, rootDir, urlPath, extraHeaders) {
 
   const ext = path.extname(full).toLowerCase();
   const etag = `W/"${stat.size.toString(36)}-${Math.floor(stat.mtimeMs).toString(36)}"`;
-  const headers = {
+  const headers = securityHeaders({
     'Content-Type': MIME[ext] || 'application/octet-stream',
     'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
-    'X-Content-Type-Options': 'nosniff', ETag: etag,
+    ETag: etag,
     ...(COMPRESSIBLE.has(ext) ? { Vary: 'Accept-Encoding' } : {}),
+    // 创作页 / 官方宿主页要跑 Scratch 引擎（worker + eval），那里只保留 X-Frame-Options
+    ...(ext === '.html' && !rel.startsWith('/studio/') && !rel.startsWith('/vendor/')
+      ? { 'Content-Security-Policy': APP_CSP }
+      : {}),
     ...(extraHeaders || {}),
-  };
+  });
   const inm = req.headers['if-none-match'];
   if (inm && (inm === etag || inm.includes(etag))) { res.writeHead(304, headers); res.end(); return true; }
   if (req.method === 'HEAD') { res.writeHead(200, { ...headers, 'Content-Length': stat.size }); res.end(); return true; }
@@ -285,6 +355,8 @@ async function serveStatic(req, res, rootDir, urlPath, extraHeaders) {
 
 module.exports = {
   createRouter,
+  securityHeaders,
+  APP_CSP,
   sendJson,
   readBody,
   readBuffer,

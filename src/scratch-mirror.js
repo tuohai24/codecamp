@@ -40,6 +40,8 @@ const MIME = {
 };
 
 const FILE_RE = /^([0-9a-f]{32})\.([a-z0-9]{2,5})$/i;
+// 单个素材的体积上限：官方素材最大也就几 MB，超过一律丢弃，避免回源把内存吃满
+const MAX_ASSET_BYTES = 32 * 1024 * 1024;
 
 function normalize(file) {
   const m = FILE_RE.exec(String(file || ''));
@@ -183,8 +185,20 @@ function request(url, hostHeader, ms, redirects, onReq) {
         return resolve({ status: code });
       }
       const chunks = [];
-      res.on('data', (c) => chunks.push(c));
-      res.on('end', () => resolve({ status: 200, body: Buffer.concat(chunks) }));
+      let size = 0;
+      let tooBig = false;
+      res.on('data', (c) => {
+        if (tooBig) return;
+        size += c.length;
+        if (size > MAX_ASSET_BYTES) {
+          tooBig = true;
+          chunks.length = 0;
+          req.destroy();
+          return resolve(null);
+        }
+        chunks.push(c);
+      });
+      res.on('end', () => resolve(tooBig ? null : { status: 200, body: Buffer.concat(chunks) }));
       res.on('error', () => resolve(null));
     });
     req.on('timeout', () => req.destroy());

@@ -23,6 +23,8 @@
   </view>
 
   <view class="wrap">
+    <view class="tip center mt-16" wx:if="{{!isAdmin}}">老师可以查看账号列表，只有管理员可以新增、修改或删除账号</view>
+
     <view wx:if="{{loading}}" class="loading">加载中…</view>
 
     <block wx:elif="{{list.length}}">

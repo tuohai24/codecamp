@@ -1,14 +1,13 @@
 import { api, state } from '../api.js';
-import { avatarHtml, commentListHtml, esc, timeAgo, toast, typeIcon, typeLabel, withPending } from '../ui.js';
+import { avatarHtml, commentListHtml, esc, fmtDate, timeAgo, toast, typeIcon, typeLabel, withPending } from '../ui.js';
 import { mountPlayer } from '../scratch/player.js';
 import { copyText, openShareDialog } from '../share.js';
 
 export async function render(root, { params, query = {}, signal }) {
   const id = Number(params.id);
-  const [p, comments] = await Promise.all([
-    api('/projects/' + id, { signal }),
-    api(`/projects/${id}/comments`, { signal }),
-  ]);
+  const p = await api('/projects/' + id, { signal });
+  // 评论是非关键数据：接口挂了也要能看到作品本体，不能整页报错
+  const comments = await api(`/projects/${id}/comments`, { signal }).catch(() => []);
   const isPython = p.type === 'python';
   const code = isPython ? (p.data.code || '') : '';
 
@@ -77,7 +76,7 @@ export async function render(root, { params, query = {}, signal }) {
           <div class="tiny muted" style="margin-top:14px;line-height:1.7">
             作品 ID：${p.id}<br>
             类型：${typeLabel(p.type)}<br>
-            发布时间：${(p.created_at || '').slice(0, 10)}
+            发布时间：${fmtDate(p.created_at)}
           </div>
         </div>
         <div class="card" style="padding:18px;margin-top:16px">
@@ -124,11 +123,14 @@ export async function render(root, { params, query = {}, signal }) {
       return withPending(sendBtn, async () => {
         try {
           await api(`/projects/${id}/comments`, { method: 'POST', body: { content } });
-          const latest = await api(`/projects/${id}/comments`);
+          // 发送成功就立刻清空输入框：后面的列表刷新失败不能让用户以为没发出去而重复提交
           input.value = '';
-          root.querySelector('#comment-list').innerHTML = commentListHtml(latest);
-          root.querySelector('#comment-count').textContent = latest.length;
           toast('鼓励便签已经贴好啦', 'ok');
+          try {
+            const latest = await api(`/projects/${id}/comments`);
+            root.querySelector('#comment-list').innerHTML = commentListHtml(latest);
+            root.querySelector('#comment-count').textContent = latest.length;
+          } catch { /* 刷新失败不影响已经发送成功的评论 */ }
         } catch (e) { toast(e.message, 'err'); }
       }, '正在贴便签…');
     });

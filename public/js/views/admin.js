@@ -287,7 +287,12 @@ async function classes(body) {
 
   body.querySelectorAll('[data-students]').forEach((b) =>
     b.addEventListener('click', async () => {
-      const rows = await api(`/classes/${b.dataset.students}/students`);
+      let rows;
+      try {
+        rows = await api(`/classes/${b.dataset.students}/students`);
+      } catch (e) {
+        return toast(e.message, 'err');
+      }
       const m = modal({
         title: '班级学生名单',
         body: rows.length
@@ -628,9 +633,13 @@ async function settings(body) {
     <div class="field"><label for="s-register">开放注册</label>
       <select id="s-register"><option value="1" ${s.allow_register !== '0' ? 'selected' : ''}>允许任何人注册</option><option value="0" ${s.allow_register === '0' ? 'selected' : ''}>关闭注册（仅管理员建号）</option></select>
     </div>
+    <div class="field"><label for="s-demo">登录页演示账号按钮</label>
+      <select id="s-demo"><option value="1" ${s.demo_accounts !== '0' ? 'selected' : ''}>显示（教学演示用）</option><option value="0" ${s.demo_accounts === '0' ? 'selected' : ''}>隐藏（正式站点建议）</option></select>
+      <div class="help">隐藏后登录页不再出现 admin / teacher / student 一键登录按钮；无论是否隐藏，都请改掉默认密码</div>
+    </div>
     <div class="field"><label for="s-pip">学生安装第三方库</label>
       <select id="s-pip"><option value="1" ${s.allow_pip !== '0' ? 'selected' : ''}>允许</option><option value="0" ${s.allow_pip === '0' ? 'selected' : ''}>禁止</option></select>
-      <div class="help">Python 运行环境为服务端共享 venv，pip 安装真实生效</div>
+      <div class="help">pip 安装等于在服务器上执行第三方代码，默认禁止；打开前请确认知道风险</div>
     </div>
     <div class="field"><label for="s-index">pip 镜像源</label><input id="s-index" value="${esc(s.pip_index || '')}" /></div>
     <button class="btn primary" id="s-save">保存设置</button>
@@ -647,6 +656,7 @@ async function settings(body) {
           site_name: body.querySelector('#s-name').value.trim(),
           site_slogan: body.querySelector('#s-slogan').value.trim(),
           allow_register: body.querySelector('#s-register').value,
+          demo_accounts: body.querySelector('#s-demo').value,
           allow_pip: body.querySelector('#s-pip').value,
           pip_index: body.querySelector('#s-index').value.trim(),
         },

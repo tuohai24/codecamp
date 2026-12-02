@@ -25,7 +25,14 @@ export function timeAgo(iso) {
   return new Date(iso).toLocaleDateString('zh-CN');
 }
 
-export const fmtDate = (iso) => (iso ? String(iso).slice(0, 10) : '');
+// 时间戳都是 UTC ISO 串：直接 slice(0,10) 会在凌晨显示成前一天（UTC+8 的 0:00-8:00）
+export const fmtDate = (iso) => {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso).slice(0, 10);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
 export const fmtDateTime = (iso) => (iso ? new Date(iso).toLocaleString('zh-CN', { hour12: false }).slice(0, 16) : '');
 
 export function commentListHtml(comments, emptyText = '还没有评论，留下第一张鼓励便签吧') {
@@ -208,7 +215,11 @@ export function bindCards(root) {
 }
 
 const pendingButtons = new WeakSet();
-export async function withPending(button, task, label = '处理中…') {
+/**
+ * 按钮「处理中」包装。
+ * restore=false 时不再把按钮文案还原成旧 HTML —— 任务自己改了文案（例如分页计数）时需要。
+ */
+export async function withPending(button, task, label = '处理中…', { restore = true } = {}) {
   if (!button || pendingButtons.has(button)) return undefined;
   pendingButtons.add(button);
   const oldHtml = button.innerHTML;
@@ -221,7 +232,7 @@ export async function withPending(button, task, label = '处理中…') {
     pendingButtons.delete(button);
     if (button.isConnected) {
       button.disabled = wasDisabled;
-      if (label) button.innerHTML = oldHtml;
+      if (label && restore) button.innerHTML = oldHtml;
       button.removeAttribute('aria-busy');
     }
   }

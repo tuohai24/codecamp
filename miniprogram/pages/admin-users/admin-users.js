@@ -49,7 +49,10 @@ Page({
         classes: list || [],
         classOptions: [{ id: 0, name: '未分班' }].concat((list || []).map((c) => ({ id: c.id, name: c.name }))),
       });
-    } catch (e) {}
+    } catch (e) {
+      // 班级只用于下拉选项，失败时保留「未分班」即可
+      console.warn('班级列表加载失败', e && e.message);
+    }
   },
 
   async load() {
@@ -59,6 +62,7 @@ Page({
         list: (rows || []).map((u) => ({ ...u, roleText: roleName(u.role) })),
       });
     } catch (e) {
+      // 请求层已提示具体错误（无权限/网络），这里只回退空列表
       this.setData({ list: [] });
     } finally {
       this.setData({ loading: false });
@@ -78,7 +82,15 @@ Page({
     this.load();
   },
 
+  /** 老师只能看，不能改；提前拦住，免得填完表单才失败 */
+  guardAdmin() {
+    if (this.data.isAdmin && auth.isAdmin()) return true;
+    wx.showToast({ title: '只有管理员可以修改账号', icon: 'none' });
+    return false;
+  },
+
   openCreate() {
+    if (!this.guardAdmin()) return;
     this.setData({
       sheet: true,
       editing: false,
@@ -88,6 +100,7 @@ Page({
   },
 
   openEdit(e) {
+    if (!this.guardAdmin()) return;
     const { id, username, nickname, role, status, classId } = e.currentTarget.dataset;
     const idx = this.data.classOptions.findIndex((c) => c.id === Number(classId || 0));
     this.setData({
@@ -119,6 +132,8 @@ Page({
   },
 
   async save() {
+    // 服务端写接口只允许 admin，老师这里直接拦住并说清楚原因
+    if (!this.guardAdmin()) return;
     const { form, classOptions, classIndex, editing } = this.data;
     const classId = (classOptions[classIndex] || {}).id || null;
     if (!editing && (!form.username || !/^[A-Za-z0-9_]{3,20}$/.test(form.username))) {
@@ -149,12 +164,15 @@ Page({
       this.setData({ sheet: false });
       this.load();
     } catch (e) {
+      // 之前这里空 catch 把 403 吞了，老师点了像没反应
+      wx.showToast({ title: (e && e.message) || '没有权限', icon: 'none' });
     } finally {
       this.setData({ saving: false });
     }
   },
 
   remove(e) {
+    if (!this.guardAdmin()) return;
     const { id, name } = e.currentTarget.dataset;
     wx.showModal({
       title: '删除用户',
@@ -166,7 +184,9 @@ Page({
           await api.adminDeleteUser(id);
           wx.showToast({ title: '已删除', icon: 'success' });
           this.load();
-        } catch (err) {}
+        } catch (err) {
+          wx.showToast({ title: (err && err.message) || '没有权限', icon: 'none' });
+        }
       },
     });
   },

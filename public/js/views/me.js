@@ -1,5 +1,5 @@
-import { api, loadMe, state } from '../api.js';
-import { avatarHtml, confirmDialog, esc, fileToDataUrl, modal, timeAgo, toast, typeIcon, typeLabel, withPending } from '../ui.js';
+import { api, loadMe, setToken, state } from '../api.js';
+import { avatarHtml, confirmDialog, esc, fileToDataUrl, fmtDate, modal, timeAgo, toast, typeIcon, typeLabel, withPending } from '../ui.js';
 import { openShareDialog } from '../share.js';
 import { dashShell, navItem, panelTitle } from '../dash.js';
 import { mdToText, renderMarkdown } from '../md.js';
@@ -20,6 +20,11 @@ export async function render(root, { query, openCreateDialog: openDialog, rerend
   openCreateDialog = openDialog;
   rerender = refreshRoute;
   await loadMe();
+  // 令牌过期时 loadMe() 会返回 null：直接去登录页，不能带着 null 往下渲染
+  if (!state.user) {
+    location.hash = '#/login?next=' + encodeURIComponent(location.hash || '#/me');
+    return;
+  }
   const tab = TABS.some(([k]) => k === query.tab) ? query.tab : 'overview';
   const u = state.user;
 
@@ -31,6 +36,13 @@ export async function render(root, { query, openCreateDialog: openDialog, rerend
     actions: `<button class="btn primary" id="new-work">＋ 新建作品</button>`,
   });
   body.parentElement.querySelector('#new-work').addEventListener('click', () => openCreateDialog());
+  if (u.weakPassword) {
+    const warn = document.createElement('div');
+    warn.className = 'card';
+    warn.style.cssText = 'margin:0 0 14px;padding:12px 14px;border:1px solid #e6b455;background:rgba(230,180,85,.14);font-size:14px';
+    warn.innerHTML = '⚠️ 你还在使用默认密码 <b>123456</b>，请到「账号设置」改成自己的密码（改完其它设备会自动退出）。';
+    body.prepend(warn);
+  }
 
   if (tab === 'overview') await overview(body);
   else if (tab === 'works') await renderWorks(body);
@@ -258,8 +270,8 @@ async function openSubmitDialog(assignmentId, type) {
         toast('请选择一个作品', 'err');
         return false;
       }
-      await api(`/assignments/${assignmentId}/submit`, { method: 'POST', body: { projectId: Number(sel.value) } });
-      toast('太棒了，作品已提交！', 'ok');
+      const res = await api(`/assignments/${assignmentId}/submit`, { method: 'POST', body: { projectId: Number(sel.value) } });
+      toast(res && res.late ? '已提交（已过截止时间）' : '太棒了，作品已提交！', 'ok');
       rerender();
       return true;
     },
@@ -319,7 +331,7 @@ function renderSettings(body) {
       <div class="tiny muted" style="margin-top:16px;line-height:1.8">
         账号类型：${{ student: '学生', teacher: '教师', admin: '管理员' }[u.role]}<br>
         所属班级：${esc(u.className || '未加入班级')}<br>
-        注册时间：${(u.createdAt || '').slice(0, 10)}
+        注册时间：${fmtDate(u.createdAt)}
       </div>
     </div>
   </div>`;
@@ -343,7 +355,9 @@ function renderSettings(body) {
     const password = body.querySelector('#f-new').value;
     if (!oldPassword || !password) return toast('请填写完整', 'err');
     try {
-      await api('/auth/me', { method: 'PATCH', body: { oldPassword, password } });
+      const res = await api('/auth/me', { method: 'PATCH', body: { oldPassword, password } });
+      // 改密会让所有旧令牌失效，服务端同时下发当前会话的新令牌
+      if (res && res.token) setToken(res.token);
       toast('密码已更新', 'ok');
       body.querySelector('#f-old').value = '';
       body.querySelector('#f-new').value = '';

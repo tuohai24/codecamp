@@ -15,9 +15,16 @@ export class SaveQueue {
     this.onState('dirty', this.revision);
   }
 
-  async save(snapshot) {
-    while (this.inFlight || this.dirty) {
-      if (!this.inFlight && this.dirty) {
+  /**
+   * @param snapshot 传给 writer 的快照（约定传函数，保证写的时候取最新值）
+   * @param {{force?: boolean}} opts force=true 时即使没有标记 dirty 也真正写一次
+   *   （Scratch 的「保存」必须强制向编辑器取一次工程，不能只看 dirty）
+   */
+  async save(snapshot, { force = false } = {}) {
+    let need = force;
+    while (this.inFlight || this.dirty || need) {
+      if (!this.inFlight && (this.dirty || need)) {
+        need = false;
         const revision = this.revision;
         this.onState('saving', revision);
         const tracked = Promise.resolve()

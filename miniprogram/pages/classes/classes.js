@@ -1,6 +1,7 @@
 const api = require('../../utils/api');
 const auth = require('../../utils/auth');
 const { initial } = require('../../utils/format');
+const { showError } = require('../../utils/request');
 
 Page({
   data: {
@@ -60,6 +61,7 @@ Page({
       this.setData({ creating: false });
       this.load();
     } catch (e) {
+      showError(e && e.message, '创建失败');
     } finally {
       this.setData({ saving: false });
     }
@@ -75,6 +77,7 @@ Page({
         students: (rows || []).map((s) => ({ ...s, initial: initial(s.nickname) })),
       });
     } catch (err) {
+      showError(err && err.message, '学生名单读取失败');
     } finally {
       wx.hideLoading();
     }
@@ -102,7 +105,9 @@ Page({
           await api.deleteClass(id);
           wx.showToast({ title: '已删除', icon: 'success' });
           this.load();
-        } catch (err) {}
+        } catch (err) {
+          showError(err && err.message, '删除失败');
+        }
       },
     });
   },

@@ -4,8 +4,9 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { Transform } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
-const { db, now, DATA_DIR } = require('./db');
+const { db, tx, now, DATA_DIR } = require('./db');
 const { hashPassword, verifyPassword, sign } = require('./auth');
+const rateLimit = require('./rate-limit');
 const { HttpError, sendBuffer, MIME } = require('./http-util');
 const {
   getUser,
@@ -54,6 +55,47 @@ const pub = (u) =>
     wxBound: !!u.openid,
   };
 
+/** 给用户签发令牌：v 必须取当前 token_epoch，否则改过密码/退出过登录的账号会一登录就 401 */
+function issueToken(user) {
+  return sign({ uid: user.id, role: user.role, v: user.token_epoch || 0 });
+}
+
+/** 判断账号是否还在用默认口令（结果按「用户 + 密码哈希」缓存，改密后自然失效） */
+const weakPasswordCache = new Map();
+function isWeakPassword(user) {
+  const key = `${user.id}:${user.password}`;
+  if (weakPasswordCache.has(key)) return weakPasswordCache.get(key);
+  const weak = verifyPassword('123456', user.password);
+  if (weakPasswordCache.size > 5000) weakPasswordCache.clear();
+  weakPasswordCache.set(key, weak);
+  return weak;
+}
+
+/** 让某个用户的所有旧令牌立即失效（改密码 / 退出登录 / 管理员重置密码后调用） */
+function revokeTokens(userId) {
+  const info = db.prepare('UPDATE users SET token_epoch = token_epoch + 1 WHERE id = ?').run(userId);
+  invalidateUser(userId);
+  return info.changes > 0;
+}
+
+/** LIKE 查询转义：用户输入的 % / _ 不应该被当成通配符 */
+const likeArg = (q) => `%${String(q).replace(/[\\%_]/g, (c) => '\\' + c)}%`;
+
+/** 取分页参数（有上限、无负数） */
+function paging(query, defLimit = 24, maxLimit = 60) {
+  const limit = Number(query.limit);
+  const offset = Number(query.offset);
+  return {
+    limit: Number.isFinite(limit) && limit > 0 ? Math.min(Math.floor(limit), maxLimit) : defLimit,
+    offset: Number.isFinite(offset) && offset > 0 ? Math.floor(offset) : 0,
+  };
+}
+
+/** 分页查询资产/用户/评论时统一拼 ORDER BY ... LIMIT ? OFFSET ? */
+function pagedAll(sql, args, limit, offset) {
+  return db.prepare(`${sql} LIMIT ? OFFSET ?`).all(...args, limit, offset);
+}
+
 const getSetting = (key, def = '') => {
   const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
   return row ? row.value : def;
@@ -83,11 +125,13 @@ function sizeOfDir(dir) {
   return total;
 }
 
-function sendAsset(ctx, buf, contentType, cache) {  ctx.res.writeHead(200, {
+function sendAsset(ctx, buf, contentType, cache, extraHeaders) {
+  ctx.res.writeHead(200, {
     'Content-Type': contentType,
     'Content-Length': buf.length,
     'Cache-Control': cache || 'public, max-age=86400',
     'X-Content-Type-Options': 'nosniff',
+    ...(extraHeaders || {}),
   });
   ctx.res.end(buf);
   return undefined;
@@ -138,6 +182,14 @@ function workOf(assignmentId, studentId) {
   };
 }
 
+/** 作品数据体积上限：Scratch 工程走 sb3 文件，JSON 里只有元信息；Python 代码上限 120KB */
+const DATA_LIMIT = 4 * 1024 * 1024;
+function checkDataSize(data) {
+  const size = Buffer.byteLength(JSON.stringify(data === undefined ? {} : data), 'utf8');
+  if (size > DATA_LIMIT) throw new HttpError(413, `作品数据过大（上限 ${Math.round(DATA_LIMIT / 1024 / 1024)}MB）`);
+  return size;
+}
+
 /** 作业要求正文：支持 Markdown，最多 20000 字符；超限直接报错而不是静默截断 */
 const DESC_LIMIT = 20000;
 function checkDescription(v) {
@@ -155,6 +207,8 @@ function buildApi(r) {
       slogan: getSetting('site_slogan', ''),
       version: VERSION,
       allowRegister: getSetting('allow_register', '1') === '1',
+      // 演示账号快捷登录按钮：正式站点可在后台关掉
+      demoAccounts: getSetting('demo_accounts', '1') === '1',
       stats: {
         works: db.prepare('SELECT COUNT(*) c FROM projects WHERE published=1').get().c,
         students: db.prepare("SELECT COUNT(*) c FROM users WHERE role='student'").get().c,
@@ -167,6 +221,7 @@ function buildApi(r) {
   // ---------- 认证 ----------
   r.post('/api/auth/register', null, (ctx) => {
     if (getSetting('allow_register', '1') !== '1') throw new HttpError(403, '站点已关闭注册');
+    rateLimit.guard(`register:${rateLimit.clientIp(ctx.req)}`, 5, 60 * 60 * 1000, '注册太频繁');
     const { username, password, nickname } = ctx.body;
     if (!username || !/^[A-Za-z0-9_]{3,20}$/.test(username)) throw new HttpError(400, '用户名需 3-20 位字母数字下划线');
     if (!password || String(password).length < 6) throw new HttpError(400, '密码至少 6 位');
@@ -175,22 +230,32 @@ function buildApi(r) {
       .prepare('INSERT INTO users (username,password,nickname,role,avatar,bio,class_id,status,created_at) VALUES (?,?,?,?,?,?,?,1,?)')
       .run(username, hashPassword(password), (nickname || username).slice(0, 20), 'student', '', '', null, now());
     const user = db.prepare('SELECT * FROM users WHERE id = ?').get(info.lastInsertRowid);
-    return { token: sign({ uid: user.id, role: user.role }), user: pub(user) };
+    return { token: issueToken(user), user: pub(user) };
   });
 
   r.post('/api/auth/login', null, (ctx) => {
-    const { username, password } = ctx.body;
-    const user = db.prepare('SELECT * FROM users WHERE username = ?').get(String(username || ''));
-    if (!user || !verifyPassword(password, user.password)) throw new HttpError(401, '用户名或密码错误');
+    const ip = rateLimit.clientIp(ctx.req);
+    const name = String(ctx.body.username || '').slice(0, 40);
+    // 同 IP 与同用户名分别限流：既挡撞库，也挡对单个账号的暴力破解。
+    // 计数按「尝试」算（成功也会记），但成功后会清掉该账号的失败计数，
+    // 所以同一个班在同一个 NAT 后面集体登录不会被误伤。
+    rateLimit.guard(`login-ip:${ip}`, 60, 60 * 1000, '登录尝试太频繁');
+    rateLimit.guard(`login-name:${name || '-'}`, 10, 60 * 1000, '该账号尝试太频繁');
+    const user = db.prepare('SELECT * FROM users WHERE username = ?').get(name);
+    if (!user || !verifyPassword(ctx.body.password, user.password)) throw new HttpError(401, '用户名或密码错误');
     if (!user.status) throw new HttpError(403, '账号已被禁用，请联系管理员');
-    return { token: sign({ uid: user.id, role: user.role }), user: pub(user) };
+    rateLimit.reset(`login-name:${name}`);
+    return { token: issueToken(user), user: pub(user) };
   });
 
-  r.get('/api/auth/me', 'any', (ctx) => {    const u = pub(ctx.user);
+  r.get('/api/auth/me', 'any', (ctx) => {
+    const u = pub(ctx.user);
     if (u.classId) {
       const c = db.prepare('SELECT id,name,code FROM classes WHERE id = ?').get(u.classId);
       u.className = c ? c.name : '';
     }
+    // 还在用默认密码时前端会提示改密（一次 scrypt 约 50ms，按密码哈希缓存，避免被反复刷）
+    u.weakPassword = isWeakPassword(ctx.user);
     return u;
   });
 
@@ -203,13 +268,25 @@ function buildApi(r) {
       const url = String(avatar || '').startsWith('data:') ? await saveDataUrl(avatar, 'avatar') : String(avatar || '');
       db.prepare('UPDATE users SET avatar = ? WHERE id = ?').run(url, ctx.user.id);
     }
+    let newToken = null;
     if (password) {
       if (!verifyPassword(oldPassword, ctx.user.password)) throw new HttpError(400, '原密码不正确');
       if (String(password).length < 6) throw new HttpError(400, '新密码至少 6 位');
+      if (verifyPassword(password, ctx.user.password)) throw new HttpError(400, '新密码不能和原密码相同');
       db.prepare('UPDATE users SET password = ? WHERE id = ?').run(hashPassword(password), ctx.user.id);
+      // 改密 = 让所有旧令牌失效，同时给当前会话换一张新令牌，避免自己被踢下线
+      revokeTokens(ctx.user.id);
+      newToken = issueToken(db.prepare('SELECT * FROM users WHERE id = ?').get(ctx.user.id));
     }
     invalidateUser(ctx.user.id);
-    return pub(db.prepare('SELECT * FROM users WHERE id = ?').get(ctx.user.id));
+    const fresh = pub(db.prepare('SELECT * FROM users WHERE id = ?').get(ctx.user.id));
+    return newToken ? { ...fresh, token: newToken } : fresh;
+  });
+
+  // 退出登录：把令牌版本号 +1，服务端立刻失效（无状态令牌也能「真退出」）
+  r.post('/api/auth/logout', 'any', (ctx) => {
+    revokeTokens(ctx.user.id);
+    return { ok: true };
   });
 
   // ---------- 微信小程序 ----------
@@ -229,12 +306,13 @@ function buildApi(r) {
   };
 
   r.post('/api/wx/login', null, async (ctx) => {
+    rateLimit.guard(`wx-login:${rateLimit.clientIp(ctx.req)}`, 20, 60 * 1000, '登录太频繁');
     if (!WX.enabled()) throw new HttpError(400, '服务端未配置小程序 AppID / AppSecret');
     const session = await WX.code2Session(String(ctx.body.code || ''));
     const bound = db.prepare('SELECT * FROM users WHERE openid = ?').get(session.openid);
     if (bound) {
       if (!bound.status) throw new HttpError(403, '账号已被禁用，请联系管理员');
-      return { token: sign({ uid: bound.id, role: bound.role }), user: pub(bound), isNew: false };
+      return { token: issueToken(bound), user: pub(bound), isNew: false };
     }
     if (getSetting('allow_register', '1') !== '1') return { needBind: true };
     const profile = ctx.body.profile || {};
@@ -259,11 +337,12 @@ function buildApi(r) {
         session.unionid || ''
       );
     const user = db.prepare('SELECT * FROM users WHERE id = ?').get(info.lastInsertRowid);
-    return { token: sign({ uid: user.id, role: user.role }), user: pub(user), isNew: true };
+    return { token: issueToken(user), user: pub(user), isNew: true };
   });
 
   // 站点关闭注册时，把微信绑定到已有账号
   r.post('/api/wx/bind', null, async (ctx) => {
+    rateLimit.guard(`wx-bind:${rateLimit.clientIp(ctx.req)}`, 10, 60 * 1000, '绑定太频繁');
     if (!WX.enabled()) throw new HttpError(400, '服务端未配置小程序 AppID / AppSecret');
     const session = await WX.code2Session(String(ctx.body.code || ''));
     const user = db.prepare('SELECT * FROM users WHERE username = ?').get(String(ctx.body.username || ''));
@@ -275,7 +354,7 @@ function buildApi(r) {
     db.prepare('UPDATE users SET openid = ?, unionid = ? WHERE id = ?').run(session.openid, session.unionid || '', user.id);
     invalidateUser(user.id);
     const fresh = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
-    return { token: sign({ uid: fresh.id, role: fresh.role }), user: pub(fresh) };
+    return { token: issueToken(fresh), user: pub(fresh) };
   });
 
   r.post('/api/wx/unbind', 'any', (ctx) => {
@@ -283,6 +362,58 @@ function buildApi(r) {
     invalidateUser(ctx.user.id);
     return { ok: true };
   });
+
+  /* ---------- 级联清理：删作品 / 删用户 / 删班级都要把关联数据一起带走 ---------- */
+  // 旧实现只 DELETE 主表，留下大量孤儿行：作品列表 JOIN users 后直接「消失」，
+  // 管理员也打不开、删不掉，日积月累就是看不见的垃圾数据。
+  function purgeProjectIds(ids) {
+    const clean = ids.map(Number).filter((n) => Number.isFinite(n) && n > 0);
+    for (let i = 0; i < clean.length; i += 200) {
+      const chunk = clean.slice(i, i + 200);
+      const q = chunk.map(() => '?').join(',');
+      db.prepare(`DELETE FROM likes WHERE project_id IN (${q})`).run(...chunk);
+      db.prepare(`DELETE FROM comments WHERE project_id IN (${q})`).run(...chunk);
+      db.prepare(`DELETE FROM shares WHERE project_id IN (${q})`).run(...chunk);
+      // 提交记录保留（老师需要知道「交过但作品被删了」），只把状态标记为 missing
+      db.prepare(`UPDATE submissions SET status = 'missing' WHERE project_id IN (${q})`).run(...chunk);
+      db.prepare(`DELETE FROM assignment_works WHERE project_id IN (${q})`).run(...chunk);
+      db.prepare(`DELETE FROM projects WHERE id IN (${q})`).run(...chunk);
+    }
+    for (const id of clean) {
+      try {
+        fs.rmSync(path.join(SB3_DIR, `${id}.sb3`), { force: true });
+      } catch {}
+    }
+    return clean.length;
+  }
+
+  function purgeUser(userId) {
+    const projects = db.prepare('SELECT id FROM projects WHERE user_id = ?').all(userId).map((r) => r.id);
+    tx(() => {
+      purgeProjectIds(projects);
+      db.prepare('DELETE FROM likes WHERE user_id = ?').run(userId);
+      db.prepare('DELETE FROM comments WHERE user_id = ?').run(userId);
+      db.prepare('DELETE FROM submissions WHERE student_id = ?').run(userId);
+      db.prepare('DELETE FROM assignment_works WHERE student_id = ?').run(userId);
+      db.prepare('DELETE FROM shares WHERE user_id = ?').run(userId);
+      // 老师被删掉后班级保留，但不再挂在一个不存在的老师名下
+      db.prepare('UPDATE classes SET teacher_id = NULL WHERE teacher_id = ?').run(userId);
+      db.prepare('DELETE FROM users WHERE id = ?').run(userId);
+    });
+  }
+
+  function purgeClass(classId) {
+    const assignmentIds = db.prepare('SELECT id FROM assignments WHERE class_id = ?').all(classId).map((r) => r.id);
+    tx(() => {
+      for (const aid of assignmentIds) {
+        db.prepare('DELETE FROM submissions WHERE assignment_id = ?').run(aid);
+        db.prepare('DELETE FROM assignment_works WHERE assignment_id = ?').run(aid);
+      }
+      db.prepare('DELETE FROM assignments WHERE class_id = ?').run(classId);
+      db.prepare('UPDATE users SET class_id = NULL WHERE class_id = ?').run(classId);
+      db.prepare('DELETE FROM classes WHERE id = ?').run(classId);
+    });
+  }
 
   // ---------- 作品 ----------
   const projectSelect = `
@@ -317,15 +448,13 @@ function buildApi(r) {
         args.push(Number(q.author));
       }
       if (q.q) {
-        where.push('(p.title LIKE ? OR p.description LIKE ?)');
-        args.push(`%${q.q}%`, `%${q.q}%`);
+        const kw = likeArg(String(q.q).slice(0, 60));
+        where.push("(p.title LIKE ? ESCAPE '\\' OR p.description LIKE ? ESCAPE '\\')");
+        args.push(kw, kw);
       }
     }
     const sort = q.sort === 'hot' ? 'likes DESC, p.views DESC' : 'p.updated_at DESC';
-    const rawLimit = Number(q.limit);
-    const rawOffset = Number(q.offset);
-    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 60) : 24;
-    const offset = Number.isFinite(rawOffset) && rawOffset > 0 ? Math.floor(rawOffset) : 0;
+    const { limit, offset } = paging(q, 24, 60);
     const rows = db
       .prepare(`${projectSelect} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${sort} LIMIT ? OFFSET ?`)
       .all(uid, uid, ...args, limit, offset);
@@ -334,13 +463,17 @@ function buildApi(r) {
   });
 
   r.post('/api/projects', 'any', async (ctx) => {
+    // 防止脚本无限建空作品把磁盘/数据库写满
+    rateLimit.guard(`project-create:${ctx.user.id}`, 30, 10 * 60 * 1000, '新建作品太频繁');
     // UGC 内容安全检测（未配置小程序凭据或 Web 用户时自动跳过）
     await WX.checkTexts([ctx.body.title, ctx.body.description], ctx.user.openid, WX.SCENE.forum);
     const type = ctx.body.type === 'python' ? 'python' : 'scratch';
     const title = String(ctx.body.title || (type === 'scratch' ? '未命名作品' : '未命名 Python 作品')).slice(0, 40);
+    // 体积上限：Scratch 工程本体走 sb3 文件，JSON 里只存元信息；Python 代码最多 120KB
+    if (ctx.body.data) checkDataSize(ctx.body.data);
     const data =
       type === 'python'
-        ? JSON.stringify({ code: String(ctx.body.code || 'print("Hello, CodeCamp!")\n') })
+        ? JSON.stringify({ code: String(ctx.body.code || 'print("Hello, CodeCamp!")\n').slice(0, 120000) })
         : JSON.stringify(ctx.body.data || { format: 'sb3' });
     const t = now();
     const info = db
@@ -371,14 +504,31 @@ function buildApi(r) {
   // 详情页一次查询拿全（含 data），比原来「先查列表字段再查 data」少一次往返
   const projectDetailSelect = projectSelect.replace('SELECT p.id', 'SELECT p.data,p.id');
 
+  /**
+   * 记一次浏览：作者本人不计数，同一访问者 10 分钟内只计一次。
+   * 旧实现是每个 GET 都 +1，作者刷新几次自己的作品数字就涨了。
+   */
+  function recordView(ctx, project, kind) {
+    if (ctx.user && ctx.user.id === project.user_id) return false;
+    const who = ctx.user ? `u${ctx.user.id}` : rateLimit.clientIp(ctx.req);
+    return addView(kind, kind === 'share' ? project.shareId || project.id : project.id, `${kind}:${project.id}:${who}`);
+  }
+
+  // 前端详情页显式上报浏览（保留给旧版前端 / 文档兼容；JSON 接口同样去重）
+  r.post('/api/projects/:id/view', null, (ctx) => {
+    const p = db.prepare('SELECT id,user_id,published FROM projects WHERE id = ?').get(Number(ctx.params.id));
+    if (!p || !p.published) throw new HttpError(404, '作品不存在');
+    recordView(ctx, p, 'project');
+    return { ok: true };
+  });
+
   r.get('/api/projects/:id', null, (ctx) => {
     const uid = ctx.user ? ctx.user.id : null;
     const p = db.prepare(`${projectDetailSelect} WHERE p.id = ?`).get(uid, uid, Number(ctx.params.id));
     if (!p) throw new HttpError(404, '作品不存在');
     const canSee = p.published || (ctx.user && (ctx.user.id === p.user_id || ctx.user.role === 'admin' || teacherCanGrade(p.id, ctx.user)));
     if (!canSee) throw new HttpError(403, '作品未发布');
-    addView('project', p.id);
-    p.views += 1;
+    if (recordView(ctx, p, 'project')) p.views += 1;
     try {
       p.data = JSON.parse(p.data || '{}');
     } catch {
@@ -396,7 +546,10 @@ function buildApi(r) {
     const b = ctx.body;
     if (b.title !== undefined) db.prepare('UPDATE projects SET title = ? WHERE id = ?').run(String(b.title).slice(0, 40) || p.title, p.id);
     if (b.description !== undefined) db.prepare('UPDATE projects SET description = ? WHERE id = ?').run(String(b.description).slice(0, 500), p.id);
-    if (b.data !== undefined) db.prepare('UPDATE projects SET data = ? WHERE id = ?').run(JSON.stringify(b.data), p.id);
+    if (b.data !== undefined) {
+      checkDataSize(b.data);
+      db.prepare('UPDATE projects SET data = ? WHERE id = ?').run(JSON.stringify(b.data), p.id);
+    }
     if (b.thumb !== undefined) {
       const url = String(b.thumb || '').startsWith('data:') ? await saveDataUrl(b.thumb, 'thumb') : String(b.thumb || '');
       db.prepare('UPDATE projects SET thumb = ? WHERE id = ?').run(url, p.id);
@@ -479,22 +632,16 @@ function buildApi(r) {
   });
 
   r.delete('/api/projects/:id', 'any', async (ctx) => {
-    const p = db.prepare('SELECT * FROM projects WHERE id = ?').get(Number(ctx.params.id));    if (!p) throw new HttpError(404, '作品不存在');
+    const p = db.prepare('SELECT * FROM projects WHERE id = ?').get(Number(ctx.params.id));
+    if (!p) throw new HttpError(404, '作品不存在');
     if (p.user_id !== ctx.user.id && ctx.user.role !== 'admin') throw new HttpError(403, '无权删除该作品');
-    db.prepare('DELETE FROM projects WHERE id = ?').run(p.id);
-    try {
-      await fs.promises.rm(path.join(SB3_DIR, `${p.id}.sb3`), { force: true });
-    } catch {}
-    db.prepare('DELETE FROM likes WHERE project_id = ?').run(p.id);
-    db.prepare('DELETE FROM comments WHERE project_id = ?').run(p.id);
-    db.prepare('DELETE FROM shares WHERE project_id = ?').run(p.id);
-    db.prepare('UPDATE submissions SET status = ? WHERE project_id = ?').run('missing', p.id);
-    // 作业草稿指向的作品被删掉后，解除关联，学生下次「去完成」会重新建一份
-    db.prepare('DELETE FROM assignment_works WHERE project_id = ?').run(p.id);
+    // 作品 + 点赞 + 评论 + 分享 + 提交记录 + 作业草稿关联 + sb3 文件一次性清干净
+    purgeProjectIds([p.id]);
     return { ok: true };
   });
 
   r.post('/api/projects/:id/like', 'any', (ctx) => {
+    rateLimit.guard(`like:${ctx.user.id}`, 60, 60 * 1000, '点赞太频繁');
     const id = Number(ctx.params.id);
     const p = db.prepare('SELECT id,user_id,published FROM projects WHERE id = ?').get(id);
     canReadProject(ctx, p);
@@ -508,9 +655,13 @@ function buildApi(r) {
   r.get('/api/projects/:id/comments', null, (ctx) => {
     const p = db.prepare('SELECT id,user_id,published FROM projects WHERE id = ?').get(Number(ctx.params.id));
     canReadProject(ctx, p);
-    return db
-      .prepare('SELECT c.id,c.content,c.created_at,u.id uid,u.nickname,u.avatar FROM comments c JOIN users u ON u.id=c.user_id WHERE c.project_id = ? ORDER BY c.id DESC LIMIT 100')
-      .all(p.id);
+    const { limit, offset } = paging(ctx.query, 100, 100);
+    return pagedAll(
+      'SELECT c.id,c.content,c.created_at,u.id uid,u.nickname,u.avatar FROM comments c JOIN users u ON u.id=c.user_id WHERE c.project_id = ? ORDER BY c.id DESC',
+      [p.id],
+      limit,
+      offset
+    );
   });
 
   r.post('/api/projects/:id/comments', 'any', async (ctx) => {
@@ -519,6 +670,7 @@ function buildApi(r) {
     const content = String(ctx.body.content || '').trim();
     if (!content) throw new HttpError(400, '评论内容不能为空');
     if (content.length > 300) throw new HttpError(400, '评论过长');
+    rateLimit.guard(`comment:${ctx.user.id}`, 20, 60 * 1000, '评论太频繁');
     await WX.checkTexts([content], ctx.user.openid, WX.SCENE.comment);
     db.prepare('INSERT INTO comments (project_id,user_id,content,created_at) VALUES (?,?,?,?)').run(p.id, ctx.user.id, content, now());
     return { ok: true };
@@ -576,6 +728,7 @@ function buildApi(r) {
   });
 
   r.post('/api/projects/:id/share', 'any', (ctx) => {
+    rateLimit.guard(`share:${ctx.user.id}`, 20, 60 * 60 * 1000, '生成分享链接太频繁');
     const p = ownerOnly(ctx, ctx.params.id);
     if (!p.published) throw new HttpError(400, '作品发布后才能生成分享链接');
     const b = ctx.body || {};
@@ -592,7 +745,8 @@ function buildApi(r) {
       );
       return { share: shareView(db.prepare('SELECT * FROM shares WHERE id = ?').get(exist.id)) };
     }
-    const token = crypto.randomBytes(5).toString('hex');
+    // 64 bit 随机 token：旧实现只有 40 bit，理论上可以被枚举出来
+    const token = crypto.randomBytes(8).toString('hex');
     const info = db
       .prepare('INSERT INTO shares (token,project_id,user_id,title,note,buttons,views,active,created_at,updated_at) VALUES (?,?,?,?,?,?,0,1,?,?)')
       .run(token, p.id, ctx.user.id, String(b.title || p.title).slice(0, 60), String(b.note || '').slice(0, 300), JSON.stringify(buttons), t, t);
@@ -604,10 +758,11 @@ function buildApi(r) {
     if (!s) throw new HttpError(404, '分享链接不存在');
     if (s.user_id !== ctx.user.id && ctx.user.role !== 'admin') throw new HttpError(403, '无权修改');
     const b = ctx.body || {};
-    db.prepare('UPDATE shares SET title = ?, note = ?, buttons = ?, updated_at = ? WHERE id = ?').run(
+    db.prepare('UPDATE shares SET title = ?, note = ?, buttons = ?, active = ?, updated_at = ? WHERE id = ?').run(
       String(b.title ?? s.title).slice(0, 60),
       String(b.note ?? s.note).slice(0, 300),
       JSON.stringify(normalizeButtons(b.buttons !== undefined ? b.buttons : parseButtons(s.buttons))),
+      b.active === undefined ? s.active : b.active ? 1 : 0,
       now(),
       s.id
     );
@@ -644,10 +799,11 @@ function buildApi(r) {
     } catch {
       p.data = {};
     }
-    // 浏览量在内存累加，每 5s 合并成一次事务写库
-    addView('share', s.id);
-    addView('project', p.id);
-    p.views += 1;
+    // 浏览量在内存累加，每 5s 合并成一次事务写库；同一访问者 10 分钟内只记一次
+    const who = ctx.user ? `u${ctx.user.id}` : rateLimit.clientIp(ctx.req);
+    addView('share', s.id, `share:${s.id}:${who}`);
+    p.shareId = s.id;
+    if (recordView(ctx, p, 'project')) p.views += 1;
     return {
       share: { ...shareView(s), views: s.views + 1 },
       project: p,
@@ -657,6 +813,7 @@ function buildApi(r) {
 
   // 「一起改编」：把作品复制一份到自己的账号，方便二次创作
   r.post('/api/share/:token/remix', 'any', async (ctx) => {
+    rateLimit.guard(`remix:${ctx.user.id}`, 20, 60 * 60 * 1000, '改编太频繁');
     const s = db.prepare('SELECT * FROM shares WHERE token = ? AND active = 1').get(String(ctx.params.token || ''));
     if (!s) throw new HttpError(404, '分享链接不存在或已失效');
     const src = db.prepare('SELECT * FROM projects WHERE id = ?').get(s.project_id);
@@ -730,20 +887,23 @@ function buildApi(r) {
       args.push(kind);
     }
     if (ctx.query.q) {
-      where.push('(name LIKE ? OR tags LIKE ?)');
-      args.push(`%${ctx.query.q}%`, `%${ctx.query.q}%`);
+      const kw = likeArg(String(ctx.query.q).slice(0, 60));
+      where.push("(name LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\')");
+      args.push(kw, kw);
     }
-    return db
-      .prepare(
-        `SELECT id,kind,name,tags,url,format,width,height,bytes,duration,created_at FROM assets ${
-          where.length ? 'WHERE ' + where.join(' AND ') : ''
-        } ORDER BY id DESC LIMIT 300`
-      )
-      .all(...args)
-      .map(assetView);
+    const { limit, offset } = paging(ctx.query, 300, 500);
+    return pagedAll(
+      `SELECT id,kind,name,tags,url,format,width,height,bytes,duration,created_at FROM assets ${
+        where.length ? 'WHERE ' + where.join(' AND ') : ''
+      } ORDER BY id DESC`,
+      args,
+      limit,
+      offset
+    ).map(assetView);
   });
 
   r.post('/api/assets', ['admin', 'teacher'], async (ctx) => {
+    rateLimit.guard(`asset-upload:${ctx.user.id}`, 120, 60 * 60 * 1000, '上传素材太频繁');
     const kind = normalizeKind(ctx.body.kind);
     if (!ASSET_KINDS.includes(kind)) throw new HttpError(400, '素材类型只能是角色、背景或声音');
     const name = String(ctx.body.name || '').trim();
@@ -844,6 +1004,7 @@ function buildApi(r) {
   // ---------- 图片上传（作业插图 / 公告配图） ----------
   // 前端把文件读成 dataURL 提交，这里落盘并返回站内 URL，可直接写进 Markdown：![](url)
   r.post('/api/uploads/image', ['admin', 'teacher'], async (ctx) => {
+    rateLimit.guard(`upload:${ctx.user.id}`, 60, 60 * 60 * 1000, '上传太频繁');
     const dataUrl = String((ctx.body && ctx.body.dataUrl) || '');
     if (!/^data:image\/(png|jpeg|jpg|gif|webp|svg\+xml);base64,/i.test(dataUrl)) {
       throw new HttpError(400, '只支持 PNG / JPG / GIF / WebP / SVG 图片');
@@ -923,6 +1084,8 @@ function buildApi(r) {
   );
 
   r.get('/api/scratch/asset/:file', null, async (ctx) => {
+    // 未命中本地缓存会回源下载：限流避免被当成免费 CDN / 磁盘填充器
+    rateLimit.guard(`asset-get:${rateLimit.clientIp(ctx.req)}`, 600, 60 * 1000, '素材请求太频繁');
     const file = String(ctx.params.file || '');
     const m = /^([0-9a-f]{32})\.([a-z0-9]+)$/i.exec(file);
     if (!m) throw new HttpError(404, '素材不存在');
@@ -937,7 +1100,13 @@ function buildApi(r) {
         throw new HttpError(404, '素材文件缺失');
       }
       const ext = '.' + String(row.format || m[2]).toLowerCase();
-      return sendAsset(ctx, buf, MIME[ext] || 'application/octet-stream');
+      const type = MIME[ext] || 'application/octet-stream';
+      // 用户上传的 SVG 里可能带脚本：像 /uploads 一样加 CSP（default-src none 禁掉脚本执行）
+      const extra =
+        ext === '.svg'
+          ? { 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:" }
+          : undefined;
+      return sendAsset(ctx, buf, type, undefined, extra);
     }
 
     // 2) 官方素材：本地镜像 → 回源抓取并落盘
@@ -982,9 +1151,7 @@ function buildApi(r) {
     const c = db.prepare('SELECT * FROM classes WHERE id = ?').get(Number(ctx.params.id));
     if (!c) throw new HttpError(404, '班级不存在');
     if (ctx.user.role === 'teacher' && c.teacher_id !== ctx.user.id) throw new HttpError(403, '无权操作该班级');
-    db.prepare('UPDATE users SET class_id = NULL WHERE class_id = ?').run(c.id);
-    db.prepare('DELETE FROM assignments WHERE class_id = ?').run(c.id);
-    db.prepare('DELETE FROM classes WHERE id = ?').run(c.id);
+    purgeClass(c.id);
     return { ok: true };
   });
 
@@ -1032,6 +1199,10 @@ function buildApi(r) {
     const b = ctx.body;
     const classId = Number(b.classId);
     if (!classId) throw new HttpError(400, '请选择班级');
+    const cls = db.prepare('SELECT id, teacher_id FROM classes WHERE id = ?').get(classId);
+    if (!cls) throw new HttpError(404, '班级不存在');
+    // 老师只能给自己带的班布置作业（旧实现允许填任意 classId，可以往别人班里塞作业）
+    if (ctx.user.role !== 'admin' && cls.teacher_id !== ctx.user.id) throw new HttpError(403, '只能给自己带的班级布置作业');
     if (!b.title) throw new HttpError(400, '请填写作业标题');
     await WX.checkTexts([b.title, b.description], ctx.user.openid, WX.SCENE.forum);
     const info = db
@@ -1051,11 +1222,12 @@ function buildApi(r) {
   });
 
   // 修改作业（老师可以随时补充要求 / 换图 / 改截止日期）
-  r.patch('/api/assignments/:id', ['teacher', 'admin'], (ctx) => {
+  r.patch('/api/assignments/:id', ['teacher', 'admin'], async (ctx) => {
     const a = db.prepare('SELECT * FROM assignments WHERE id = ?').get(Number(ctx.params.id));
     if (!a) throw new HttpError(404, '作业不存在');
     if (ctx.user.role !== 'admin' && a.teacher_id !== ctx.user.id) throw new HttpError(403, '无权修改');
     const b = ctx.body || {};
+    await WX.checkTexts([b.title, b.description], ctx.user.openid, WX.SCENE.forum);
     db.prepare('UPDATE assignments SET title = ?, description = ?, type = ?, due_at = ?, starter = ? WHERE id = ?').run(
       b.title !== undefined ? String(b.title).slice(0, 60) || a.title : a.title,
       b.description !== undefined ? checkDescription(b.description) : a.description,
@@ -1118,7 +1290,18 @@ function buildApi(r) {
         console.warn('作业起始工程生成失败', e.message);
       }
     }
-    db.prepare('INSERT INTO assignment_works (assignment_id,student_id,project_id,created_at) VALUES (?,?,?,?)').run(a.id, u.id, projectId, t);
+    // 双击「去完成」会并发走到这里：冲突时保留先插入的那份草稿，不要 500
+    const ins = db
+      .prepare('INSERT INTO assignment_works (assignment_id,student_id,project_id,created_at) VALUES (?,?,?,?) ON CONFLICT(assignment_id,student_id) DO NOTHING')
+      .run(a.id, u.id, projectId, t);
+    if (!ins.changes) {
+      const kept = workOf(a.id, u.id);
+      if (kept) {
+        // 这一份多建的作品没有意义，顺手清掉
+        purgeProjectIds([projectId]);
+        return { projectId: kept.projectId, type: kept.type || a.type, reused: true, title: kept.title };
+      }
+    }
     return { projectId, type, reused: false, title };
   });
 
@@ -1172,18 +1355,22 @@ function buildApi(r) {
     if (!ctx.user.class_id || a.class_id !== ctx.user.class_id) throw new HttpError(403, '这份作业不属于你的班级');
     const p = db.prepare('SELECT * FROM projects WHERE id = ?').get(Number(ctx.body.projectId));
     if (!p || p.user_id !== ctx.user.id) throw new HttpError(400, '请选择自己的作品提交');
+    const expectType = a.type === 'python' ? 'python' : 'scratch';
+    if (p.type !== expectType) throw new HttpError(400, `这份作业需要提交${expectType === 'python' ? ' Python' : ' Scratch'}作品`);
     const t = now();
+    const late = !!(a.due_at && String(a.due_at) < new Date().toISOString());
+    // 重新提交 = 换了一份作品：旧评分/评语必须清掉，否则老师看到的是「新作品 + 旧分数」
     db.prepare(
       `INSERT INTO submissions (assignment_id,student_id,project_id,score,feedback,status,created_at,updated_at)
        VALUES (?,?,?,NULL,'','submitted',?,?)
-       ON CONFLICT(assignment_id,student_id) DO UPDATE SET project_id=excluded.project_id, status='submitted', updated_at=excluded.updated_at`
+       ON CONFLICT(assignment_id,student_id) DO UPDATE SET project_id=excluded.project_id, score=NULL, feedback='', status='submitted', updated_at=excluded.updated_at`
     ).run(a.id, ctx.user.id, p.id, t, t);
     // 提交的项目同时作为这份作业的「我的草稿」，之后再点「继续完成」直接打开它
     db.prepare(
       `INSERT INTO assignment_works (assignment_id,student_id,project_id,created_at) VALUES (?,?,?,?)
        ON CONFLICT(assignment_id,student_id) DO UPDATE SET project_id=excluded.project_id`
     ).run(a.id, ctx.user.id, p.id, t);
-    return { ok: true };
+    return { ok: true, late };
   });
 
   r.get('/api/submissions', 'any', (ctx) => {
@@ -1217,11 +1404,13 @@ function buildApi(r) {
     if (!s) throw new HttpError(404, '提交记录不存在');
     if (ctx.user.role !== 'admin' && s.teacher_id !== ctx.user.id) throw new HttpError(403, '无权批改这份作业');
     const score = ctx.body.score;
-    if (score !== undefined && score !== null && (Number(score) < 0 || Number(score) > 100)) throw new HttpError(400, '分数范围 0-100');
+    const hasScore = !(score === undefined || score === null || score === '');
+    if (hasScore && (Number(score) < 0 || Number(score) > 100)) throw new HttpError(400, '分数范围 0-100');
     db.prepare('UPDATE submissions SET score = ?, feedback = ?, status = ?, updated_at = ? WHERE id = ?').run(
-      score === undefined || score === null || score === '' ? null : Number(score),
+      hasScore ? Number(score) : s.score,
       String(ctx.body.feedback ?? s.feedback).slice(0, 1000),
-      'graded',
+      // 只写评语、没给分数时不标记「已批改」，否则统计里会出现没有分数的已批改
+      hasScore ? 'graded' : s.status,
       now(),
       s.id
     );
@@ -1364,25 +1553,34 @@ function buildApi(r) {
   r.get('/api/admin/users', ['admin', 'teacher'], (ctx) => {
     const where = [];
     const args = [];
+    // 老师只能看到自己班的学生（旧实现把全站用户（含管理员）都返回给老师）
+    if (ctx.user.role !== 'admin') {
+      // 老师只看自己班的学生（不含其它老师 / 管理员，也不含没进班的学生）
+      where.push("u.role = 'student' AND u.class_id IN (SELECT id FROM classes WHERE teacher_id = ?)");
+      args.push(ctx.user.id);
+    }
     if (ctx.query.q) {
-      where.push('(username LIKE ? OR nickname LIKE ?)');
-      args.push(`%${ctx.query.q}%`, `%${ctx.query.q}%`);
+      const kw = likeArg(String(ctx.query.q).slice(0, 60));
+      where.push("(u.username LIKE ? ESCAPE '\\' OR u.nickname LIKE ? ESCAPE '\\')");
+      args.push(kw, kw);
     }
     if (ctx.query.role) {
-      where.push('role = ?');
+      where.push('u.role = ?');
       args.push(ctx.query.role);
     }
     if (ctx.query.classId) {
-      where.push('class_id = ?');
+      where.push('u.class_id = ?');
       args.push(Number(ctx.query.classId));
     }
-    return db
-      .prepare(
-        `SELECT u.id,u.username,u.nickname,u.role,u.status,u.class_id,c.name class_name,u.created_at
-         FROM users u LEFT JOIN classes c ON c.id=u.class_id ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
-         ORDER BY u.id DESC LIMIT 300`
-      )
-      .all(...args);
+    const { limit, offset } = paging(ctx.query, 300, 500);
+    return pagedAll(
+      `SELECT u.id,u.username,u.nickname,u.role,u.status,u.class_id,c.name class_name,u.created_at
+       FROM users u LEFT JOIN classes c ON c.id=u.class_id ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+       ORDER BY u.id DESC`,
+      args,
+      limit,
+      offset
+    );
   });
 
   r.post('/api/admin/users', ['admin'], (ctx) => {
@@ -1402,11 +1600,29 @@ function buildApi(r) {
     const u = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
     if (!u) throw new HttpError(404, '用户不存在');
     const b = ctx.body;
+    if (id === ctx.user.id && (b.role !== undefined || b.status !== undefined)) {
+      throw new HttpError(400, '不能修改自己的角色或禁用自己，请让另一个管理员操作');
+    }
     if (b.nickname !== undefined) db.prepare('UPDATE users SET nickname = ? WHERE id = ?').run(String(b.nickname).slice(0, 20), id);
-    if (b.role !== undefined && ['admin', 'teacher', 'student'].includes(b.role)) db.prepare('UPDATE users SET role = ? WHERE id = ?').run(b.role, id);
-    if (b.status !== undefined) db.prepare('UPDATE users SET status = ? WHERE id = ?').run(b.status ? 1 : 0, id);
+    if (b.role !== undefined && ['admin', 'teacher', 'student'].includes(b.role)) {
+      // 不能把最后一个管理员降级，否则没人能进后台
+      if (u.role === 'admin' && b.role !== 'admin' && db.prepare("SELECT COUNT(*) c FROM users WHERE role='admin' AND status=1").get().c <= 1) {
+        throw new HttpError(400, '至少要保留一个可用的管理员');
+      }
+      db.prepare('UPDATE users SET role = ? WHERE id = ?').run(b.role, id);
+    }
+    if (b.status !== undefined) {
+      if (u.role === 'admin' && !b.status && db.prepare("SELECT COUNT(*) c FROM users WHERE role='admin' AND status=1").get().c <= 1) {
+        throw new HttpError(400, '至少要保留一个可用的管理员');
+      }
+      db.prepare('UPDATE users SET status = ? WHERE id = ?').run(b.status ? 1 : 0, id);
+    }
     if (b.classId !== undefined) db.prepare('UPDATE users SET class_id = ? WHERE id = ?').run(b.classId ? Number(b.classId) : null, id);
-    if (b.password) db.prepare('UPDATE users SET password = ? WHERE id = ?').run(hashPassword(String(b.password)), id);
+    if (b.password) {
+      if (String(b.password).length < 6) throw new HttpError(400, '密码至少 6 位');
+      db.prepare('UPDATE users SET password = ? WHERE id = ?').run(hashPassword(String(b.password)), id);
+      revokeTokens(id); // 管理员重置密码后，旧令牌立即失效
+    }
     invalidateUser(id);
     return pub(db.prepare('SELECT * FROM users WHERE id = ?').get(id));
   });
@@ -1414,19 +1630,27 @@ function buildApi(r) {
   r.delete('/api/admin/users/:id', ['admin'], (ctx) => {
     const id = Number(ctx.params.id);
     if (id === ctx.user.id) throw new HttpError(400, '不能删除当前登录账号');
-    db.prepare('DELETE FROM users WHERE id = ?').run(id);
-    invalidateUser(id);
+    const victim = db.prepare('SELECT id, role, status FROM users WHERE id = ?').get(id);
+    if (!victim) throw new HttpError(404, '用户不存在');
+    if (victim.role === 'admin' && db.prepare("SELECT COUNT(*) c FROM users WHERE role='admin' AND status=1").get().c <= 1) {
+      throw new HttpError(400, '至少要保留一个可用的管理员');
+    }
+    // 不能只删 users：作品、点赞、评论、提交、分享、sb3 文件都要一起清掉，
+    // 否则会留下一堆 JOIN 不上的孤儿数据（连管理员也打不开、删不掉）。
+    purgeUser(id);
     return { ok: true };
   });
 
   r.get('/api/admin/projects', ['admin'], (ctx) => {
-    return db
-      .prepare(
-        `SELECT p.id,p.title,p.type,p.published,p.views,p.updated_at,u.nickname,
-           (SELECT COUNT(*) FROM likes l WHERE l.project_id=p.id) likes
-         FROM projects p JOIN users u ON u.id=p.user_id ORDER BY p.updated_at DESC LIMIT 200`
-      )
-      .all();
+    const { limit, offset } = paging(ctx.query, 200, 500);
+    return pagedAll(
+      `SELECT p.id,p.title,p.type,p.published,p.views,p.updated_at,u.nickname,
+         (SELECT COUNT(*) FROM likes l WHERE l.project_id=p.id) likes
+       FROM projects p JOIN users u ON u.id=p.user_id ORDER BY p.updated_at DESC`,
+      [],
+      limit,
+      offset
+    );
   });
 
   r.get('/api/admin/settings', ['admin'], () => {
@@ -1443,29 +1667,33 @@ function buildApi(r) {
   });
 
   // ---------- Python ----------
-  const runState = new Map();
   r.post('/api/python/run', 'any', async (ctx) => {
     const code = String(ctx.body.code || '');
     if (!code.trim()) throw new HttpError(400, '代码为空');
-    const last = runState.get(ctx.user.id) || 0;
-    if (Date.now() - last < 800) throw new HttpError(429, '运行太频繁，请稍等一秒');
-    runState.set(ctx.user.id, Date.now());
+    // 两次间隔 >= 800ms，另有每分钟上限；真正的并发上限在 python-runner 里（全局队列）
+    rateLimit.guard(`py-run:${ctx.user.id}`, 40, 60 * 1000, '运行太频繁');
     const res = await py.runCode(code, { timeout: 15000 });
     return res;
   });
 
-  r.get('/api/python/packages', 'any', async () => {
+  r.get('/api/python/packages', 'any', async (ctx) => {
+    rateLimit.guard(`py-list:${ctx.user.id}`, 10, 60 * 1000, '刷新太频繁');
     const list = await py.listPackages();
     return { items: list, python: py.detectPython() || null };
   });
 
   r.post('/api/python/packages', 'any', async (ctx) => {
-    if (ctx.user.role === 'student' && getSetting('allow_pip', '1') !== '1') throw new HttpError(403, '管理员已关闭学生安装第三方库');
+    // pip install 等于在服务器上执行第三方代码：默认只开放给老师，
+    // 学生要在后台显式打开 allow_pip 才能装（教学班通常不需要）。
+    const isTeacher = ctx.user.role === 'teacher' || ctx.user.role === 'admin';
+    if (!isTeacher && getSetting('allow_pip', '0') !== '1') {
+      throw new HttpError(403, '学生暂不能自行安装第三方库，请联系老师');
+    }
+    rateLimit.guard(`py-pip:${ctx.user.id}`, 3, 10 * 60 * 1000, '装包太频繁');
     const list = Array.isArray(ctx.body.packages) ? ctx.body.packages : String(ctx.body.packages || '').split(/[\s,]+/);
     const pkgs = list.filter(Boolean).slice(0, 5);
     const index = getSetting('pip_index', 'https://mirrors.aliyun.com/pypi/simple');
-    const res = await py.installPackages(pkgs, index);
-    return res;
+    return py.installPackages(pkgs, index);
   });
 }
 

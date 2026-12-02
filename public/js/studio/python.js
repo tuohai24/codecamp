@@ -344,4 +344,15 @@ async function init() {
   setState(project.published ? '已发布' : '已保存');
 }
 
-init();
+init().catch((e) => {
+  console.error('创作页初始化失败', e);
+  toast('页面初始化失败：' + e.message, 'err');
+  const el = document.querySelector('#frame-mask') || document.querySelector('.studio-main') || document.body;
+  if (el && !document.querySelector('.boot-failed')) {
+    const box = document.createElement('div');
+    box.className = 'boot-failed';
+    box.style.cssText = 'padding:24px;text-align:center;line-height:1.8';
+    box.innerHTML = '编辑器没能打开：' + (e.message || '未知错误') + '<br><a class="btn ghost" href="/studio/python.html">重新加载</a>';
+    el.appendChild(box);
+  }
+});

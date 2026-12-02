@@ -200,7 +200,12 @@ function renderAssign(body, classes, assignments) {
 /** 编辑作业：复用同一个 Markdown 编辑器 */
 async function openEdit(a) {
   if (!a) return;
-  const full = await api('/assignments/' + a.id);
+  let full;
+  try {
+    full = await api('/assignments/' + a.id);
+  } catch (e) {
+    return toast(e.message, 'err');
+  }
   let editor = null;
   const m = modal({
     title: '编辑作业：' + full.title,
@@ -257,7 +262,12 @@ function renderGrade(body, assignments) {
 }
 
 async function openGrade(id) {
-  const a = await api('/assignments/' + id);
+  let a;
+  try {
+    a = await api('/assignments/' + id);
+  } catch (e) {
+    return toast(e.message, 'err');
+  }
   const subs = a.submissions || [];
   const map = new Map(subs.map((s) => [s.student_id, s]));
   const students = a.students || [];

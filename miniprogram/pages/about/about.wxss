@@ -7,6 +7,7 @@
 }
 .server { max-width: 380rpx; font-size: 22rpx; }
 .danger { color: var(--red); }
+.base-warn { padding: 0 24rpx 20rpx; }
 
 .mask { position: fixed; inset: 0; background: rgba(15, 15, 20, 0.42); z-index: 40; }
 .sheet {

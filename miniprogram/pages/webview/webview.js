@@ -6,6 +6,16 @@ const hostOf = (u) => {
   return m ? m[1].toLowerCase() : '';
 };
 
+/** 只解码一次；标题/链接里带 % 等非法转义时回退原字符串，避免 URIError 白屏 */
+function safeDecode(value) {
+  const raw = value === undefined || value === null ? '' : String(value);
+  try {
+    return decodeURIComponent(raw);
+  } catch (e) {
+    return raw;
+  }
+}
+
 /** 只允许打开本站域名，避免这个小程序被当作任意网页容器 */
 function allowed(url) {
   if (!/^https:\/\//i.test(url)) return false;
@@ -19,8 +29,9 @@ Page({
   data: { url: '' },
 
   onLoad(query) {
-    const url = decodeURIComponent(query.url || '');
-    const title = decodeURIComponent(query.title || '');
+    // utils/h5.js 发链接时只 encodeURIComponent 一次，这里对应只 decode 一次
+    const url = safeDecode(query && query.url);
+    const title = safeDecode(query && query.title);
     if (title) wx.setNavigationBarTitle({ title });
     if (!url || !allowed(url)) {
       wx.showModal({

@@ -102,6 +102,18 @@ export function attachInput(vm, canvas) {
   canvas.addEventListener('pointerup', pointerUp);
   canvas.addEventListener('pointerleave', pointerUp);
 
+  // 键盘只挂在播放器容器上（只有点过舞台、容器拿到焦点后才收键），
+  // 否则详情页/分享页的方向键与空格会被作品抢走，页面无法滚动、按钮无法用键盘触发。
+  const host = canvas.closest('.player-box') || canvas.parentElement || canvas;
+  host.tabIndex = 0;
+  host.style.outline = 'none';
+  const focusStage = () => {
+    try {
+      host.focus({ preventScroll: true });
+    } catch {
+      host.focus();
+    }
+  };
   const blockKeys = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' ']);
   const keyDown = (e) => {
     if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
@@ -109,15 +121,17 @@ export function attachInput(vm, canvas) {
     if (blockKeys.has(e.key)) e.preventDefault();
   };
   const keyUp = (e) => vm.postIOData('keyboard', { key: e.key, isDown: false });
-  window.addEventListener('keydown', keyDown);
-  window.addEventListener('keyup', keyUp);
+  canvas.addEventListener('pointerdown', focusStage);
+  host.addEventListener('keydown', keyDown);
+  host.addEventListener('keyup', keyUp);
   return () => {
     canvas.removeEventListener('pointermove', pointerMove);
     canvas.removeEventListener('pointerdown', pointerDown);
     canvas.removeEventListener('pointerup', pointerUp);
     canvas.removeEventListener('pointerleave', pointerUp);
-    window.removeEventListener('keydown', keyDown);
-    window.removeEventListener('keyup', keyUp);
+    canvas.removeEventListener('pointerdown', focusStage);
+    host.removeEventListener('keydown', keyDown);
+    host.removeEventListener('keyup', keyUp);
   };
 }
 

@@ -1,6 +1,7 @@
 const api = require('../../utils/api');
 const auth = require('../../utils/auth');
 const { imgUrl, num, roleName, initial } = require('../../utils/format');
+const { showError } = require('../../utils/request');
 
 Page({
   data: {
@@ -28,7 +29,10 @@ Page({
     const app = getApp();
     try {
       await app.whenReady();
-    } catch (e) {}
+    } catch (e) {
+      // 启动数据失败不阻塞「我的」页渲染，下面按本地登录态兜底
+      console.warn('启动数据加载失败', e && e.message);
+    }
     const user = auth.current();
     if (!user) {
       this.setData({ user: null, stats: [], menus: [] });
@@ -52,7 +56,10 @@ Page({
             { k: '已交作业', v: num(o.submitted) },
           ],
         });
-      } catch (e) {}
+      } catch (e) {
+        // 统计失败不影响功能入口
+        console.warn('学生概览加载失败', e && e.message);
+      }
     } else {
       try {
         const o = await api.teacherOverview();
@@ -63,7 +70,10 @@ Page({
             { k: '待批改', v: num(o.pending) },
           ],
         });
-      } catch (e) {}
+      } catch (e) {
+        // 统计失败不影响功能入口
+        console.warn('教师概览加载失败', e && e.message);
+      }
     }
   },
 
@@ -125,6 +135,7 @@ Page({
       });
       wx.showToast({ title: '已保存', icon: 'success' });
     } catch (e) {
+      showError(e && e.message, '保存失败');
     } finally {
       this.setData({ saving: false });
     }

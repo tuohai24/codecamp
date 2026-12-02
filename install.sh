@@ -41,6 +41,200 @@ fi
 
 say() { printf '%s\n' "$*"; }
 
+# ---------- 路径安全校验：任何 rm -rf 之前都要过这一关 ----------
+# 规范化路径：存在就解析符号链接，不存在就取最近的已存在父目录再拼回剩余部分
+norm_path() {
+  local p="${1:-}" cur rest
+  [ -n "$p" ] || return 1
+  # Git Bash 下把 C:\... 转成 /c/...，后面的深度 / 比较才能正确
+  case "$p" in
+    [A-Za-z]: | [A-Za-z]:[\\/]*)
+      if command -v cygpath >/dev/null 2>&1; then
+        p="$(cygpath -u "$p" 2>/dev/null || printf '%s' "$p")"
+      fi
+      ;;
+  esac
+  case "$p" in
+    /*) ;;
+    *) p="$(pwd)/$p" ;;
+  esac
+  if [ -d "$p" ]; then
+    ( cd -P -- "$p" 2>/dev/null && pwd -P )
+    return 0
+  fi
+  cur="$p"
+  rest=""
+  while [ ! -d "$cur" ] && [ "$cur" != "/" ] && [ "$cur" != "." ]; do
+    rest="/$(basename "$cur")$rest"
+    cur="$(dirname "$cur")"
+  done
+  if [ -d "$cur" ]; then
+    local base
+    base="$( cd -P -- "$cur" 2>/dev/null && pwd -P )"
+    [ "$base" = "/" ] && base=""
+    printf '%s%s' "$base" "$rest"
+  else
+    printf '%s' "$p"
+  fi
+}
+
+# 路径深度：/a/b/c -> 3；C:\ -> 0（Git Bash 下是 /c）
+path_depth() {
+  local p="${1:-}" n=0 seg
+  p="${p#/}"
+  p="${p%/}"
+  if [ -z "$p" ]; then
+    printf '0'
+    return 0
+  fi
+  local IFS=/
+  for seg in $p; do
+    [ -n "$seg" ] && n=$((n + 1))
+  done
+  printf '%s' "$n"
+}
+
+# 返回 0 表示「绝对不许删」：系统目录、根目录、用户主目录、盘符根
+is_forbidden_removal_path() {
+  local p="${1:-}" home_norm=""
+  case "$p" in
+    '' | / | /usr | /usr/local | /opt | /home | /root) return 0 ;;
+    /c | /c/ | /c/Program\ Files | "/c/Program Files (x86)") return 0 ;;
+    [A-Za-z]: | [A-Za-z]:\\ | [A-Za-z]:/) return 0 ;;
+    [A-Za-z]:\\Program\ Files | [A-Za-z]:/Program\ Files) return 0 ;;
+  esac
+  if [ -n "${HOME:-}" ]; then
+    home_norm="$(norm_path "$HOME" 2>/dev/null || true)"
+    [ -n "$home_norm" ] || home_norm="$HOME"
+    if [ "$p" = "$home_norm" ] || [ "${p%/}" = "${home_norm%/}" ]; then return 0; fi
+  fi
+  return 1
+}
+
+# 校验「自动安装的 Node 目录」是否允许整体删除
+validate_node_home_removal() {
+  local p="${1:-}" what="${2:-自动安装的 Node 目录}" full depth
+  if [ -z "$p" ]; then
+    say "  [拒绝] ${what} 路径为空（HOME / CODECAMP_NODE_HOME 可能没有设置），不会删除。"
+    return 1
+  fi
+  full="$(norm_path "$p" 2>/dev/null || printf '%s' "$p")"
+  [ -n "$full" ] || full="$p"
+  if is_forbidden_removal_path "$p" || is_forbidden_removal_path "$full"; then
+    say "  [拒绝] ${what} 指向系统目录或用户主目录（$full），不会删除。"
+    return 1
+  fi
+  depth="$(path_depth "$full")"
+  if [ "$depth" -lt 3 ]; then
+    say "  [拒绝] ${what} 路径太浅（$full，深度 $depth < 3），不会删除。"
+    return 1
+  fi
+  if [ ! -d "$full" ]; then
+    say "  [拒绝] ${what} 不存在（$full），不做删除。"
+    return 1
+  fi
+  if [ ! -f "$full/bin/node" ] && [ ! -f "$full/node.exe" ]; then
+    say "  [拒绝] $full 里没有 bin/node（或 node.exe），不像是自动安装的 Node，不会删除。"
+    return 1
+  fi
+  return 0
+}
+
+# 校验 CodeCamp 安装目录是否允许整体删除
+validate_install_dir_removal() {
+  local p="${1:-}" what="${2:-安装目录}" full depth
+  if [ -z "$p" ]; then
+    say "  [拒绝] ${what} 路径为空，不会删除。"
+    return 1
+  fi
+  full="$(norm_path "$p" 2>/dev/null || printf '%s' "$p")"
+  [ -n "$full" ] || full="$p"
+  if [ "$full" = "/" ] || is_forbidden_removal_path "$p" || is_forbidden_removal_path "$full"; then
+    say "  [拒绝] ${what} 是根目录 / 用户主目录或系统目录（$full），不会删除。"
+    return 1
+  fi
+  depth="$(path_depth "$full")"
+  if [ "$depth" -lt 2 ]; then
+    say "  [拒绝] ${what} 路径太浅（$full，深度 $depth < 2），不会删除。"
+    return 1
+  fi
+  if [ ! -d "$full" ]; then
+    say "  [拒绝] ${what} 不存在（$full），不做删除。"
+    return 1
+  fi
+  if [ ! -f "$full/package.json" ] && [ ! -d "$full/.git" ]; then
+    say "  [拒绝] $full 里既没有 package.json 也没有 .git，不像是 CodeCamp 安装目录，不会删除。"
+    return 1
+  fi
+  return 0
+}
+
+# 以 root 运行时给 5 秒反悔时间（不直接退出，避免破坏容器 / CI 里的用法）
+root_warning() {
+  if [ "${CODECAMP_ALLOW_ROOT:-0}" = "1" ]; then return 0; fi
+  if [ "$(id -u 2>/dev/null || echo 1)" != "0" ]; then return 0; fi
+  say ""
+  say "================================================================"
+  say "  警告：正在以 root 身份运行 CodeCamp 安装脚本"
+  say "  · 服务会以 root 权限运行，任何 Web 漏洞都可能变成整机权限"
+  say "  · 建议用普通用户运行；容器 / CI 里确实需要 root 时，"
+  say "    请设置 CODECAMP_ALLOW_ROOT=1 再执行，可跳过本等待"
+  say "  · 不要把服务直接暴露到公网，除非已经修改了默认密码"
+  say "  5 秒内按 Ctrl-C 可以取消，否则继续…"
+  say "================================================================"
+  say ""
+  local i
+  for i in 5 4 3 2 1; do
+    printf '  %s 秒后继续（Ctrl-C 取消）…\n' "$i"
+    sleep 1
+  done
+  say ""
+  return 0
+}
+
+# sha256：Linux 一般有 sha256sum，macOS 自带 shasum；都没有就返回 1
+sha256_of() {
+  local f="${1:-}"
+  [ -f "$f" ] || return 1
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$f" 2>/dev/null | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$f" 2>/dev/null | awk '{print $1}'
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 "$f" 2>/dev/null | sed 's/.*= *//'
+  else
+    return 1
+  fi
+}
+
+# 打印下载脚本的 sha256；设置了 CODECAMP_SETUP_SHA256 时校验，不一致直接中止
+verify_setup_sha256() {
+  local file="${1:-}" want got
+  want="${CODECAMP_SETUP_SHA256:-}"
+  got="$(sha256_of "$file" || true)"
+  if [ -n "$got" ]; then
+    say "  scripts/setup.js sha256：$got"
+  else
+    say "  （本机没有 sha256sum / shasum / openssl，无法显示 sha256）"
+  fi
+  if [ -n "$want" ]; then
+    if [ -z "$got" ]; then
+      say "  已设置 CODECAMP_SETUP_SHA256，但本机没有可用的 sha256 工具，无法校验，已中止。"
+      return 1
+    fi
+    want="$(printf '%s' "$want" | tr 'A-Z' 'a-z')"
+    got="$(printf '%s' "$got" | tr 'A-Z' 'a-z')"
+    if [ "$want" != "$got" ]; then
+      say "  scripts/setup.js 的 sha256 与 CODECAMP_SETUP_SHA256 不一致，已中止。"
+      say "    期望：$want"
+      say "    实际：$got"
+      return 1
+    fi
+    say "  sha256 校验通过（与 CODECAMP_SETUP_SHA256 一致）"
+  fi
+  return 0
+}
+
 # ---------- 解析本脚本自己的参数，其余原样交给 scripts/setup.js ----------
 PASS_ARGS=()
 for arg in "$@"; do
@@ -56,8 +250,8 @@ for arg in "$@"; do
       # 打印脚本开头的注释作为帮助（从第 2 行起，遇到第一行非注释就停）
       awk 'NR > 1 { if (/^#/) { sub(/^# ?/, ""); print; next } else exit }' "$0" 2>/dev/null || true
       say ""
-      say "子命令：menu（菜单） install update repair uninstall start stop restart status logs passwd"
-      say "交给 setup.js 的参数：--port N   --host H   --foreground   --purge   --no-start   --yes   --force   --tarball   --code"
+      say "子命令：menu（菜单） install update repair uninstall start stop restart status logs passwd service"
+      say "交给 setup.js 的参数：--port N   --host H   --foreground   --service   --purge   --no-start   --yes   --force   --tarball   --code"
       exit 0
       ;;
     *) PASS_ARGS+=("$arg") ;;
@@ -72,6 +266,9 @@ for a in ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}; do
   [ "$a" = "update" ] && WANTS_UPDATE=1
   [ "$a" = "menu" ] && WANTS_MENU=1
 done
+
+# 以 root 身份运行时给出醒目提醒（5 秒内可 Ctrl-C 取消，不直接退出）
+root_warning
 
 # ---------- 通用小工具 ----------
 # Windows 的 Git Bash 里 TMPDIR 常常是 "C:\Users\...\Temp"，
@@ -196,10 +393,27 @@ fetch_tarball() {
     say "源码包解压后没有找到 server.js，请手动下载安装。"
     exit 1
   fi
-  # git clone 中途失败留下的空壳目录先清掉
+  # git clone 中途失败留下的空壳目录先清掉（只能删空目录，或确认是 CodeCamp 的目录）
   if [ -d "$TARGET" ] && [ ! -f "$TARGET/server.js" ]; then
     case "$(ls -A "$TARGET" 2>/dev/null)" in
-      '' | .git) rm -rf "$TARGET" ;;
+      '')
+        if validate_install_dir_removal "$TARGET" "已存在的安装目录"; then
+          rmdir -- "$TARGET" 2>/dev/null || true
+        else
+          rm -rf "$tmp"
+          say "  $TARGET 是空目录，但没有 package.json / .git，为安全起见不自动删除。"
+          say "  确认无用后可手动删除：rmdir \"$TARGET\"；或用 CODECAMP_DIR=/其它路径。"
+          exit 1
+        fi
+        ;;
+      .git)
+        if ! validate_install_dir_removal "$TARGET" "已存在的安装目录"; then
+          rm -rf "$tmp"
+          say "为安全起见不删除 $TARGET，请手动检查后重试。"
+          exit 1
+        fi
+        rm -rf -- "$TARGET"
+        ;;
     esac
   fi
   if [ -e "$TARGET" ]; then
@@ -220,13 +434,17 @@ if [ -z "$ROOT" ]; then
     say "检测到已有安装目录 $TARGET，交给更新流程（会先备份数据库）…"
     ROOT="$TARGET"
   elif [ -d "$TARGET/.git" ]; then
-    if command -v git >/dev/null 2>&1; then
-      say "检测到已有安装目录 $TARGET，先拉取最新代码…"
-      git -C "$TARGET" pull --ff-only || true
-    else
-      say "检测到已有安装目录 $TARGET（没有 git，跳过代码拉取）"
-    fi
+    # 不要在这里直接 git pull：正在运行的实例可能正读着代码文件。
+    # 交给 setup.js update 走「停服 → 备份数据库 → 拉代码 → 重启」。
     ROOT="$TARGET"
+    if [ -f "$ROOT/scripts/setup.js" ]; then
+      say "检测到已有安装目录 $TARGET，交给更新流程（停服 → 备份数据库 → 拉代码 → 重启）…"
+      # 本次就是要 update 时不用提前跑一遍，最后的 exec 会执行它
+      if [ "$WANTS_UPDATE" != 1 ]; then NEED_UPDATE=1; fi
+    else
+      say "检测到已有安装目录 $TARGET，但缺少 scripts/setup.js，无法自动更新。"
+      say "  请手动更新：git -C \"$TARGET\" pull --ff-only，或重新运行 ./install.sh update"
+    fi
   elif command -v git >/dev/null 2>&1; then
     say "正在下载 CodeCamp 到 $TARGET …"
     if git clone --depth 1 "$REPO_URL" "$TARGET"; then
@@ -241,7 +459,8 @@ if [ -z "$ROOT" ]; then
   fi
 fi
 
-if [ ! -f "$ROOT/server.js" ]; then
+# 已有 .git 但不完整的目录：交给 update 补代码，所以这里先不判 server.js
+if [ ! -f "$ROOT/server.js" ] && [ "${NEED_UPDATE:-0}" != 1 ] && [ "$WANTS_UPDATE" != 1 ]; then
   say "安装目录不完整（缺少 server.js）：$ROOT"
   exit 1
 fi
@@ -299,10 +518,12 @@ latest_node_version() {
 }
 
 node_home_replaceable() {
-  if [ ! -d "$NODE_HOME" ]; then return 0; fi
+  # 不存在 / 空目录：没有东西可删，可以直接用
+  if [ ! -e "$NODE_HOME" ]; then return 0; fi
+  if [ ! -d "$NODE_HOME" ]; then return 1; fi
   if [ -z "$(ls -A "$NODE_HOME" 2>/dev/null)" ]; then return 0; fi
-  if [ -f "$NODE_HOME/bin/node" ] || [ -f "$NODE_HOME/node.exe" ]; then return 0; fi
-  return 1
+  # 非空目录：必须通过安全校验（不是系统目录、深度够、里面确实有 node）
+  validate_node_home_removal "$NODE_HOME" "自动安装的 Node 目录"
 }
 
 install_node() {
@@ -383,10 +604,21 @@ install_node() {
   fi
   if ! node_home_replaceable; then
     rm -rf "$tmp"
-    say "  $NODE_HOME 里像是别的东西，为安全起见不覆盖，请换个目录：CODECAMP_NODE_HOME=/新路径"
+    say "  $NODE_HOME 未通过安全校验（不像自动安装的 Node 目录），为安全起见不覆盖。"
+    say "  请换个目录：CODECAMP_NODE_HOME=/新路径"
     return 1
   fi
-  rm -rf "$NODE_HOME"
+  # 删除前再校验一次路径：避免 NODE_HOME 被环境变量指到 / 或 $HOME 时误删
+  if [ -d "$NODE_HOME" ] && [ -n "$(ls -A "$NODE_HOME" 2>/dev/null)" ]; then
+    if ! validate_node_home_removal "$NODE_HOME" "自动安装的 Node 目录"; then
+      rm -rf "$tmp"
+      say "  为安全起见不删除 $NODE_HOME，已中止。请手动清理后重试。"
+      return 1
+    fi
+    rm -rf -- "$NODE_HOME"
+  elif [ -d "$NODE_HOME" ]; then
+    rmdir -- "$NODE_HOME" 2>/dev/null || true
+  fi
   mkdir -p "$NODE_HOME"
   cp -R "$src"/. "$NODE_HOME"/
   chmod +x "$NODE_HOME/bin/node" 2>/dev/null || true
@@ -481,7 +713,7 @@ ensure_node
 HAS_CMD=0
 for a in ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}; do
   case "$a" in
-    menu | install | update | repair | uninstall | start | stop | restart | status | logs | passwd | help)
+    menu | install | update | repair | uninstall | start | stop | restart | status | logs | passwd | service | help)
       HAS_CMD=1
       break
       ;;
@@ -496,63 +728,103 @@ if [ "$HAS_CMD" = 0 ]; then
   fi
 fi
 
-# 老版本安装自带的 setup.js 可能还不支持「压缩包更新」「管理菜单」之类的逻辑，
-# 需要时先把它换成远端最新的一份，避免「自己更不动自己」。
+# setup.js：优先使用安装目录里已有的那一份，绝不用远端文件覆盖本地。
+# 只有安装目录里缺失（极老的压缩包 / 目录不完整）时才下载到临时文件；
+# 下载后打印 sha256 供核对，设置了 CODECAMP_SETUP_SHA256 时校验不通过直接中止。
+# 函数名沿用 refresh_setup_js，但语义已改：不再下载并覆盖本地 scripts/setup.js，
+# 只解析最终要执行的脚本路径（本地优先，缺失时才下载到临时文件）。
+SETUP_JS=""
 refresh_setup_js() {
-  local slug raw tmp need=0
-  [ -f "$ROOT/scripts/setup.js" ] || return 0
-  # 更新时两种安装方式都要刷新脚本；进菜单时只在脚本还不认 menu 命令时刷新
-  if [ "$WANTS_UPDATE" = 1 ]; then
-    need=1
-  elif [ "$WANTS_MENU" = 1 ] && ! grep -q "function cmdMenu" "$ROOT/scripts/setup.js" 2>/dev/null; then
-    need=1
+  local slug raw tmp tmpd pkg url keep
+  if [ -f "$ROOT/scripts/setup.js" ]; then
+    SETUP_JS="$ROOT/scripts/setup.js"
+    say "使用安装目录里的 scripts/setup.js（不会用远端文件覆盖）"
+    if ! grep -q "function cmdUpdate" "$SETUP_JS" 2>/dev/null; then
+      say "  [注意] 这份 setup.js 版本较旧（没有 update 命令），建议重新下载完整源码包覆盖安装目录。"
+    fi
+    return 0
   fi
-  [ "$need" = 1 ] || return 0
-  # git 安装能靠 pull 自更新，不需要替换（替换反而会让 pull 报本地改动冲突）
-  [ -d "$ROOT/.git" ] && return 0
-  can_download || return 0
+
+  say "安装目录里没有 scripts/setup.js，尝试下载到临时文件…"
+  if ! can_download; then
+    say "  没有 curl / wget，无法下载。请重新下载完整源码包后重试。"
+    return 1
+  fi
   slug="${REPO_URL#https://github.com/}"
   slug="${slug%.git}"
   slug="${slug%/}"
-  tmp="$(mktemp "$(tmpdir)/cc-setup.XXXXXX")" || return 0
+  tmp="$(mktemp "$(tmpdir)/cc-setup.XXXXXX")" || return 1
   for raw in \
     "https://raw.githubusercontent.com/$slug/$REPO_BRANCH/scripts/setup.js" \
     "https://fastly.jsdelivr.net/gh/$slug@$REPO_BRANCH/scripts/setup.js" \
     "https://cdn.jsdelivr.net/gh/$slug@$REPO_BRANCH/scripts/setup.js"; do
     if download "$raw" "$tmp" 2>/dev/null && grep -q "function cmdUpdate" "$tmp"; then
-      if cmp -s "$tmp" "$ROOT/scripts/setup.js"; then
+      if ! verify_setup_sha256 "$tmp"; then
         rm -f "$tmp"
-        return 0
+        exit 1
       fi
-      if mv -f "$tmp" "$ROOT/scripts/setup.js" 2>/dev/null; then
-        say "更新脚本已刷新到远端最新版本"
-        return 0
-      fi
+      SETUP_JS="$tmp"
+      say "  已下载 scripts/setup.js 到临时文件（不改动安装目录）"
+      return 0
     fi
   done
+  rm -f "$tmp"
 
   # 镜像拿不到单文件（大仓库会被 jsDelivr 拒绝）就下源码包，只取 scripts/setup.js
-  local tmpd pkg url
-  tmpd="$(mktemp -d "$(tmpdir)/cc-setupzip.XXXXXX")" || { rm -f "$tmp"; return 0; }
+  tmpd="$(mktemp -d "$(tmpdir)/cc-setupzip.XXXXXX")" || return 1
   url="${CODECAMP_TARBALL:-https://codeload.github.com/$slug/tar.gz/refs/heads/$REPO_BRANCH}"
   if download "$url" "$tmpd/src.tar.gz" 2>/dev/null && tar -xzf "$tmpd/src.tar.gz" -C "$tmpd" 2>/dev/null; then
     pkg="$(find "$tmpd" -mindepth 3 -maxdepth 3 -path '*/scripts/setup.js' | head -n 1)"
     if [ -n "$pkg" ] && grep -q "function cmdUpdate" "$pkg"; then
-      if ! cmp -s "$pkg" "$ROOT/scripts/setup.js"; then
-        cp -f "$pkg" "$ROOT/scripts/setup.js" && say "更新脚本已从源码包刷新到最新版本"
+      keep="$(mktemp "$(tmpdir)/cc-setup.XXXXXX")" || keep=""
+      if [ -n "$keep" ] && cp -f "$pkg" "$keep" 2>/dev/null; then
+        rm -rf "$tmpd"
+        if ! verify_setup_sha256 "$keep"; then
+          rm -f "$keep"
+          exit 1
+        fi
+        SETUP_JS="$keep"
+        say "  已从源码包取出 scripts/setup.js（临时文件，不改动安装目录）"
+        return 0
       fi
     fi
   fi
   rm -rf "$tmpd"
-  rm -f "$tmp"
+  return 1
+}
+
+# 已有 .git 的目录不在这里直接 git pull（会踩到正在运行的实例），
+# 交给 setup.js update：停服 → 备份数据库 → 拉代码 → 重启。
+run_deferred_update() {
+  [ "${NEED_UPDATE:-0}" = 1 ] || return 0
+  say ""
+  say "检测到已有安装目录，先执行更新流程（停服 → 备份数据库 → 拉代码 → 重启）…"
+  if "$NODE_BIN" "$SETUP_JS" update; then
+    say "  更新流程结束。"
+  else
+    say "  更新没有成功，继续用当前代码启动。"
+    say "  也可以稍后手动执行：$NODE_BIN $SETUP_JS update"
+  fi
   return 0
 }
 
 say "安装目录：$ROOT"
-refresh_setup_js
+if ! refresh_setup_js; then
+  say ""
+  say "无法准备 scripts/setup.js，安装无法继续。请重新下载完整源码包后重试。"
+  exit 1
+fi
 
-# 极老的安装（且刷新脚本失败）时，别把用户卡在「未知命令」上，退回默认安装流程
-if [ "$WANTS_MENU" = 1 ] && ! grep -q "function cmdMenu" "$ROOT/scripts/setup.js" 2>/dev/null; then
+run_deferred_update
+
+# 走 update 时由 setup.js 自己补齐 / 校验代码，这里不拦
+if [ ! -f "$ROOT/server.js" ] && [ "$WANTS_UPDATE" != 1 ]; then
+  say "安装目录不完整（缺少 server.js）：$ROOT"
+  exit 1
+fi
+
+# 极老的安装（且没有 menu 命令）时，别把用户卡在「未知命令」上，退回默认安装流程
+if [ "$WANTS_MENU" = 1 ] && ! grep -q "function cmdMenu" "$SETUP_JS" 2>/dev/null; then
   say ""
   say "当前这份安装脚本还不支持菜单，先升级一次就能用：./install.sh update"
   say "本次按默认流程继续安装 / 启动。"
@@ -564,4 +836,4 @@ if [ "$WANTS_MENU" = 1 ] && ! grep -q "function cmdMenu" "$ROOT/scripts/setup.js
   PASS_ARGS=("install" ${_rest[@]+"${_rest[@]}"})
 fi
 
-exec "$NODE_BIN" "$ROOT/scripts/setup.js" ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}
+exec "$NODE_BIN" "$SETUP_JS" ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}

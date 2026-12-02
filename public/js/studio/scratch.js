@@ -1,7 +1,7 @@
 /* 创作页外壳：编辑能力全部由官方 scratch-gui 提供，这里只负责登录、保存、发布 */
 import { api, state, loadMe } from '../api.js';
 import { initTheme } from '../theme.js';
-import { initOfflineBanner, toast, withPending } from '../ui.js';
+import { esc, initOfflineBanner, toast, withPending } from '../ui.js';
 import { SaveQueue } from '../save-queue.js';
 import { mountAssignmentBrief } from './assignment-brief.js';
 import { openShareDialog } from '../share.js';
@@ -27,6 +27,18 @@ function setState(text, tone = '') {
   if (!el) return;
   el.textContent = text;
   el.className = 'pill ' + tone;
+}
+
+function showFrameError(message) {
+  const mask = $('#frame-mask');
+  if (!mask) return;
+  mask.classList.remove('hide');
+  mask.innerHTML = `<div style="text-align:center;padding:24px;max-width:420px">
+    <div style="font-size:34px">💥</div>
+    <div style="margin:10px 0 14px;line-height:1.7">${esc(message)}</div>
+    <button class="btn primary" id="frame-retry">重新加载编辑器</button>
+  </div>`;
+  mask.querySelector('#frame-retry')?.addEventListener('click', () => location.reload());
 }
 
 function post(msg) {
@@ -74,6 +86,7 @@ function onMessage(ev) {
     saving = null;
     const err = new Error(d.message || '编辑器出错了');
     if (p) { clearTimeout(p.timer); p.reject(err); }
+    else if (!frameReady) showFrameError(err.message);
     else toast(err.message, 'err');
   }
 }
@@ -81,7 +94,9 @@ function onMessage(ev) {
 async function save({ silent = false } = {}) {
   if (!project || !frameReady || !saveQueue) return false;
   try {
-    await saveQueue.save();
+    // force：点「保存」时必须真的向编辑器要一次工程，
+    // 不能因为队列觉得自己「干净」就直接返回（会提示已保存但什么都没写）。
+    await saveQueue.save(undefined, { force: true });
     if (!silent) toast('已保存', 'ok');
     return true;
   } catch (e) {

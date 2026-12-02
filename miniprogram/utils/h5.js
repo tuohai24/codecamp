@@ -20,7 +20,7 @@ function tip() {
   });
 }
 
-/** 打开 web-view 页面 */
+/** 打开 web-view 页面：url 和 title 只在这里编码一次，webview 页对应只 decode 一次 */
 function open(url, title) {
   wx.navigateTo({
     url: '/pages/webview/webview?url=' + encodeURIComponent(url) + '&title=' + encodeURIComponent(title || ''),

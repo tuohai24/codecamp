@@ -16,10 +16,12 @@
     }
   }
 
+  // 只回给同源的父窗口：用 '*' 的话，任何嵌入了本页面的站点都能收到舞台截图 / 作品内容
   function reply(msg) {
     msg.__cc = true;
     try {
-      parent.postMessage(msg, '*');
+      var target = window.parent || window;
+      target.postMessage(msg, location.origin);
     } catch (e) {}
   }
 
@@ -78,13 +80,17 @@
     );
   }
 
+  var loaded = false;
+
   async function load(id) {
+    if (!/^\d+$/.test(String(id || ''))) throw new Error('作品编号不合法');
     var res = await fetch('/api/projects/' + id + '/sb3', {
       headers: token() ? { Authorization: 'Bearer ' + token() } : {},
     });
     if (!res.ok) throw new Error('作品加载失败（HTTP ' + res.status + '）');
     var buf = await res.arrayBuffer();
     await activeVm().loadProject(buf);
+    loaded = true;
   }
 
   // 舞台截图：官方渲染器是 WebGL，draw 之后同一帧内取像素
@@ -100,6 +106,7 @@
   }
 
   async function save() {
+    if (!loaded) throw new Error('作品还没加载完成，暂时不能保存');
     var blob = await activeVm().saveProjectSb3();
     var res = await fetch('/api/projects/' + projectId + '/sb3', {
       method: 'PUT',
@@ -195,6 +202,10 @@
   }
 
   window.addEventListener('message', async function (ev) {
+    // 只接受同源父窗口的指令：否则任意站点只要 iframe 本页，就能用受害者的登录态
+    // 加载并把别人的作品覆盖写回受害者自己的作品。
+    if (ev.origin !== location.origin) return;
+    if (ev.source && ev.source !== window.parent) return;
     var data = ev.data || {};
     if (!data || !data.cc) return;
     try {
@@ -341,13 +352,21 @@
     render();
     setupMobile();
     await waitForVm(8000);
+    if (!guiVm) {
+      // GUI 的 VM 没起来：不要往下走，否则父页面会拿到 ready 并用空白工程覆盖原作品
+      reply({ cc: 'error', message: '编辑器初始化超时，请刷新页面重试', fatal: true });
+      return;
+    }
     installStorage(activeVm());
     var store = window.__guiInst.store;
     store.dispatch({ type: 'scratch-gui/project-state/START_LOADING_VM_FILE_UPLOAD' });
     try {
+      // 没有 id 时是空白编辑器：没有可覆盖的作品，直接允许保存
       if (projectId) await load(projectId);
+      else loaded = true;
     } catch (err) {
-      reply({ cc: 'error', message: String(err && err.message ? err.message : err) });
+      reply({ cc: 'error', message: String(err && err.message ? err.message : err), fatal: true });
+      return;
     }
     store.dispatch({ type: 'scratch-gui/project-state/DONE_LOADING_VM_WITHOUT_ID' });
     // 站内素材注入完成后再放开遮罩，避免学生第一时间打开库看不到素材
@@ -369,5 +388,7 @@
       }, 1200);
     }
     reply({ cc: 'ready', projectId: projectId });
-  })();
+  })().catch(function (err) {
+    reply({ cc: 'error', message: String(err && err.message ? err.message : err), fatal: true });
+  });
 })();

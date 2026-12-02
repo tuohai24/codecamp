@@ -1,5 +1,6 @@
 const api = require('../../utils/api');
 const auth = require('../../utils/auth');
+const { showError } = require('../../utils/request');
 
 const today = () => {
   const d = new Date();
@@ -52,7 +53,10 @@ Page({
       if (!this.data.editing && list && list.length && this.data.classIndex < 0) {
         this.setData({ classIndex: 0 });
       }
-    } catch (e) {}
+    } catch (e) {
+      // 班级只用于下拉选项，请求层已提示错误，这里保留空列表
+      console.warn('班级加载失败', e && e.message);
+    }
   },
 
   async loadAssignment() {
@@ -70,7 +74,10 @@ Page({
         classIndex: idx,
       });
       wx.setNavigationBarTitle({ title: '编辑作业' });
-    } catch (e) {}
+    } catch (e) {
+      // 读取失败时保持空表单，请求层已提示具体原因
+      console.warn('作业读取失败', e && e.message);
+    }
   },
 
   onInput(e) {
@@ -121,6 +128,7 @@ Page({
       wx.showToast({ title: editing ? '已保存' : '已发布', icon: 'success' });
       setTimeout(() => wx.navigateBack(), 600);
     } catch (e) {
+      showError(e && e.message, '保存失败');
     } finally {
       this.setData({ saving: false });
     }

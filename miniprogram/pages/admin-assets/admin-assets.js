@@ -1,6 +1,7 @@
 const api = require('../../utils/api');
 const auth = require('../../utils/auth');
 const { imgUrl } = require('../../utils/format');
+const { showError } = require('../../utils/request');
 
 const readBase64 = (filePath) =>
   new Promise((resolve, reject) => {
@@ -11,6 +12,23 @@ const readBase64 = (filePath) =>
       fail: reject,
     });
   });
+
+/** 临时路径 → mime（chooseMedia 压缩后一般是 jpg，png/svg 也能识别） */
+function mimeOf(filePath) {
+  const ext = (/\.(\w+)$/.exec(String(filePath || '')) || [])[1] || 'jpeg';
+  const e = ext.toLowerCase();
+  if (e === 'png') return 'image/png';
+  if (e === 'svg') return 'image/svg+xml';
+  if (e === 'gif') return 'image/gif';
+  if (e === 'webp') return 'image/webp';
+  return 'image/jpeg';
+}
+
+function sizeText(bytes) {
+  const n = Number(bytes) || 0;
+  if (!n) return '';
+  return n >= 1024 * 1024 ? (n / 1024 / 1024).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+}
 
 Page({
   data: {
@@ -26,6 +44,7 @@ Page({
     ],
     uploading: false,
     sheet: false,
+    // 只放预览用的临时路径和文件信息，dataURL 到上传时再读，避免大字符串进 setData
     pending: null,
     assetName: '',
     assetKind: 'sprite',
@@ -59,6 +78,7 @@ Page({
       });
     } catch (e) {
       this.setData({ list: [] });
+      showError(e && e.message, '素材加载失败');
     } finally {
       this.setData({ loading: false });
     }
@@ -85,8 +105,9 @@ Page({
   },
 
   async chooseImage(kind) {
+    let res = null;
     try {
-      const res = await new Promise((resolve, reject) => {
+      res = await new Promise((resolve, reject) => {
         wx.chooseMedia({
           count: 1,
           mediaType: ['image'],
@@ -95,22 +116,24 @@ Page({
           fail: reject,
         });
       });
-      const file = res.tempFiles && res.tempFiles[0];
-      if (!file) return;
-      const ext = (/\.(\w+)$/.exec(file.tempFilePath) || [])[1] || 'jpeg';
-      const mime = ext === 'png' ? 'image/png' : ext === 'svg' ? 'image/svg+xml' : 'image/jpeg';
-      wx.showLoading({ title: '读取中', mask: true });
-      const base64 = await readBase64(file.tempFilePath);
-      wx.hideLoading();
-      this.setData({
-        sheet: true,
-        assetKind: kind,
-        assetName: '',
-        pending: { dataUrl: 'data:' + mime + ';base64,' + base64, size: file.size || 0 },
-      });
     } catch (e) {
-      wx.hideLoading();
+      const msg = String((e && e.errMsg) || '');
+      if (!/cancel/i.test(msg)) wx.showToast({ title: '选择图片失败', icon: 'none' });
+      return;
     }
+    const file = res && res.tempFiles && res.tempFiles[0];
+    if (!file || !file.tempFilePath) return;
+    this.setData({
+      sheet: true,
+      assetKind: kind,
+      assetName: '',
+      pending: {
+        path: file.tempFilePath,
+        mime: mimeOf(file.tempFilePath),
+        size: file.size || 0,
+        sizeText: sizeText(file.size),
+      },
+    });
   },
 
   closeSheet() {
@@ -135,10 +158,17 @@ Page({
     this.setData({ uploading: true });
     wx.showLoading({ title: '上传中', mask: true });
     try {
+      // 临时文件只在真正上传时读成 base64，避免整张 dataURL 进 setData（超过 1MB 会卡顿/丢失）
+      let base64 = '';
+      try {
+        base64 = await readBase64(pending.path);
+      } catch (e) {
+        throw new Error('图片读取失败，请重新选择');
+      }
       await api.createAsset({
         kind: assetKind,
         name: String(assetName).trim(),
-        dataUrl: pending.dataUrl,
+        dataUrl: 'data:' + pending.mime + ';base64,' + base64,
       });
       wx.hideLoading();
       wx.showToast({ title: '已上传', icon: 'success' });
@@ -146,7 +176,7 @@ Page({
       this.load();
     } catch (e) {
       wx.hideLoading();
-      wx.showToast({ title: e.message || '上传失败', icon: 'none' });
+      showError(e && e.message, '上传失败');
     } finally {
       this.setData({ uploading: false });
     }
@@ -164,7 +194,9 @@ Page({
         try {
           await api.updateAsset(id, { name: r.content, tags });
           this.load();
-        } catch (err) {}
+        } catch (err) {
+          showError(err && err.message, '重命名失败');
+        }
       },
     });
   },
@@ -181,7 +213,9 @@ Page({
           await api.deleteAsset(id);
           wx.showToast({ title: '已删除', icon: 'success' });
           this.load();
-        } catch (err) {}
+        } catch (err) {
+          showError(err && err.message, '删除失败');
+        }
       },
     });
   },

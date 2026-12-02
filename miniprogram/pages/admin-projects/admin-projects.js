@@ -1,6 +1,7 @@
 const api = require('../../utils/api');
 const auth = require('../../utils/auth');
 const { timeAgo, typeName } = require('../../utils/format');
+const { showError } = require('../../utils/request');
 
 Page({
   data: {
@@ -79,7 +80,9 @@ Page({
       await api.updateProject(id, { published: next });
       wx.showToast({ title: next ? '已上线' : '已下线', icon: 'success' });
       this.load();
-    } catch (err) {}
+    } catch (err) {
+      showError(err && err.message, '操作失败');
+    }
   },
 
   remove(e) {
@@ -94,7 +97,9 @@ Page({
           await api.deleteProject(id);
           wx.showToast({ title: '已删除', icon: 'success' });
           this.load();
-        } catch (err) {}
+        } catch (err) {
+          showError(err && err.message, '删除失败');
+        }
       },
     });
   },

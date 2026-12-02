@@ -2,6 +2,7 @@ const api = require('../../utils/api');
 const auth = require('../../utils/auth');
 const { timeAgo, typeName, subStatus, imgUrl, initial } = require('../../utils/format');
 const h5 = require('../../utils/h5');
+const { showError } = require('../../utils/request');
 
 Page({
   data: {
@@ -85,6 +86,7 @@ Page({
       }
       this.load();
     } catch (e) {
+      showError(e && e.message, '创建作业草稿失败');
     } finally {
       this.setData({ submitting: false });
     }
@@ -94,7 +96,9 @@ Page({
     try {
       const res = await api.projects({ mine: 1, type: this.data.a.type, limit: 40 });
       this.setData({ myWorks: (res && res.items) || [], picker: true });
-    } catch (e) {}
+    } catch (e) {
+      showError(e && e.message, '作品列表读取失败');
+    }
   },
 
   closePicker() {
@@ -109,6 +113,7 @@ Page({
       wx.showToast({ title: '已提交', icon: 'success' });
       this.load();
     } catch (err) {
+      showError(err && err.message, '提交失败');
     } finally {
       this.setData({ submitting: false });
     }
@@ -129,7 +134,9 @@ Page({
           await api.submitAssignment(this.data.id, w.projectId);
           wx.showToast({ title: '已提交', icon: 'success' });
           this.load();
-        } catch (e) {}
+        } catch (e) {
+          showError(e && e.message, '提交失败');
+        }
       },
     });
   },
@@ -172,7 +179,9 @@ Page({
       this.setData({ grading: false });
       wx.showToast({ title: '已保存评分', icon: 'success' });
       this.load();
-    } catch (e) {}
+    } catch (e) {
+      showError(e && e.message, '评分保存失败');
+    }
   },
 
   openStudentWork(e) {
@@ -199,7 +208,9 @@ Page({
           await api.deleteAssignment(this.data.id);
           wx.showToast({ title: '已删除', icon: 'success' });
           setTimeout(() => wx.navigateBack(), 500);
-        } catch (e) {}
+        } catch (e) {
+          showError(e && e.message, '删除失败');
+        }
       },
     });
   },

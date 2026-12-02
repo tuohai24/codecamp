@@ -133,6 +133,14 @@ initTheme();
 initOfflineBanner();
 document.getElementById('theme-slot').appendChild(themeButton());
 
+// 令牌过期 / 被吊销：统一跳登录页，并记下原本要去的页面（登录后自动回去）
+window.addEventListener('cc:unauthorized', () => {
+  if (location.hash.startsWith('#/login')) return;
+  const next = location.hash || '#/';
+  toast('登录已过期，请重新登录', 'err');
+  location.hash = '#/login?next=' + encodeURIComponent(next);
+});
+
 /* ---------- 移动端导航 ---------- */
 const navToggle = document.getElementById('nav-toggle');
 const navScrim = document.getElementById('nav-scrim');
@@ -205,19 +213,30 @@ async function route() {
   try {
     const mod = await r.load();
     assertActive();
+    // 视图可以自己设 document.title（分享页会这么做），路由只负责兜底
+    const titleBefore = document.title;
     let registeredCleanup = null;
+    // 先登记清理函数再 assertActive：render 内部可能已经注册了定时器/监听器，
+    // 如果这时恰好发生导航（assertActive 抛错），原来的写法会把清理函数丢掉，定时器继续跑。
+    const registerCleanup = (fn) => {
+      if (typeof fn === 'function') registeredCleanup = fn;
+    };
     const cleanup = await mod.render(view, {
       params, query, signal: routeController.signal, assertActive,
       openCreateDialog, rerender: route,
-      onCleanup: (fn) => { if (typeof fn === 'function') registeredCleanup = fn; },
+      onCleanup: registerCleanup,
     });
+    if (registeredCleanup || typeof cleanup === 'function') {
+      const localCleanup = cleanup;
+      viewCleanup = () => {
+        if (registeredCleanup) { try { registeredCleanup(); } catch {} }
+        if (typeof localCleanup === 'function') localCleanup();
+      };
+    }
     assertActive();
-    viewCleanup = () => {
-      if (registeredCleanup) { try { registeredCleanup(); } catch {} }
-      if (typeof cleanup === 'function') cleanup();
-    };
-    if (!registeredCleanup && typeof cleanup !== 'function') viewCleanup = null;
-    document.title = path === '/' ? (state.site?.name || 'CodeCamp') : `${({ '/explore': '作品地图', '/login': '探险通行证', '/student': '任务日志', '/me': '任务日志', '/teacher': '领队工作台', '/admin': '营地工具柜' })[path] || '作品探险'} · ${state.site?.name || 'CodeCamp'}`;
+    if (document.title === titleBefore) {
+      document.title = path === '/' ? (state.site?.name || 'CodeCamp') : `${({ '/explore': '作品地图', '/login': '探险通行证', '/student': '任务日志', '/me': '任务日志', '/teacher': '领队工作台', '/admin': '营地工具柜' })[path] || '作品探险'} · ${state.site?.name || 'CodeCamp'}`;
+    }
   } catch (e) {
     if (e.name === 'AbortError' || seq !== routeSeq) return;
     view.innerHTML = `<div class="container page"><div class="empty"><div class="icon">🧭</div><h3>这条路暂时走不通</h3><div class="muted">${esc(e.message)}</div><button class="btn primary" id="retry-route" style="margin-top:12px">重新试试</button></div></div>`;

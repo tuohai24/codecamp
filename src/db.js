@@ -72,7 +72,9 @@ CREATE TABLE IF NOT EXISTS users (
   bio TEXT DEFAULT '',
   class_id INTEGER,
   status INTEGER NOT NULL DEFAULT 1,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  -- 令牌版本号：改密码 / 退出登录时 +1，让旧令牌立即失效
+  token_epoch INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS classes (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -199,6 +201,7 @@ CREATE TABLE IF NOT EXISTS shares (
   };
   add('openid', "TEXT DEFAULT ''");
   add('unionid', "TEXT DEFAULT ''");
+  add('token_epoch', 'INTEGER NOT NULL DEFAULT 0');
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_openid ON users(openid) WHERE openid <> ''");
 })();
 
@@ -238,16 +241,21 @@ function seed() {
   const insertUser = db.prepare(
     'INSERT INTO users (username,password,nickname,role,avatar,bio,class_id,status,created_at) VALUES (?,?,?,?,?,?,?,1,?)'
   );
+  // 演示账号共用同一个哈希：只做一次 scrypt（每次约 50ms），避免启动变慢
   const pwd = hashPassword('123456');
 
-  db.prepare('INSERT INTO classes (name,code,teacher_id,created_at) VALUES (?,?,?,?)').run('示例班级 · 少儿编程 A 班', 'CLASS01', 2, now());
-  const classId = db.prepare('SELECT id FROM classes WHERE code = ?').get('CLASS01').id;
+  const classInfo = db
+    .prepare('INSERT INTO classes (name,code,teacher_id,created_at) VALUES (?,?,?,?)')
+    .run('示例班级 · 少儿编程 A 班', 'CLASS01', null, now());
+  const classId = Number(classInfo.lastInsertRowid);
 
-  insertUser.run('admin', pwd, '平台管理员', 'admin', '', '负责平台运营与素材审核', null, now());
-  insertUser.run('teacher', pwd, '王老师', 'teacher', '', '信息科技教师，专注图形化与 Python 教学', classId, now());
-  insertUser.run('student', pwd, '小明', 'student', '', '小学五年级，喜欢做小游戏', classId, now());
-  insertUser.run('xiaohong', pwd, '小红', 'student', '', '喜欢用 Python 画画', classId, now());
+  // 不写死自增 id：老库 / 迁移过的库里 id 不一定是 1..5
+  const adminId = Number(insertUser.run('admin', pwd, '平台管理员', 'admin', '', '负责平台运营与素材审核', null, now()).lastInsertRowid);
+  const teacherId = Number(insertUser.run('teacher', pwd, '王老师', 'teacher', '', '信息科技教师，专注图形化与 Python 教学', classId, now()).lastInsertRowid);
+  const studentId = Number(insertUser.run('student', pwd, '小明', 'student', '', '小学五年级，喜欢做小游戏', classId, now()).lastInsertRowid);
+  const student2Id = Number(insertUser.run('xiaohong', pwd, '小红', 'student', '', '喜欢用 Python 画画', classId, now()).lastInsertRowid);
   insertUser.run('teacher2', pwd, '李老师', 'teacher', '', 'Python 教研组', null, now());
+  db.prepare('UPDATE classes SET teacher_id = ? WHERE id = ?').run(teacherId, classId);
 
   /* 演示作品使用官方 Scratch 3 作品包（.sb3），由 src/seed-scratch.js 生成 */
   const demoScratch = { format: 'sb3', seed: 'demo' };
@@ -265,17 +273,37 @@ for i in range(60):
 print("画完啦！一共 60 条边")
 `;
 
+  // 服务端不接 stdin，演示作品不能依赖 input()，否则一运行就 EOFError
+  const guessGame = `import random
+
+secret = random.randint(1, 100)
+print("我想了一个 1-100 的数字，你有 7 次机会。")
+for i in range(1, 8):
+    guess = (secret + (7 - i) * 7) % 100 + 1  # 演示：用一个规律代替手输入
+    print(f"第 {i} 次猜：{guess}")
+    if guess == secret:
+        print(f"猜对了！你用了 {i} 次")
+        break
+    print("大了一点" if guess > secret else "小了一点")
+else:
+    print(f"没猜中，答案是 {secret}")
+`;
+
   const insProject = db.prepare(
     'INSERT INTO projects (user_id,type,title,description,data,thumb,published,views,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)'
   );
-  insProject.run(3, 'scratch', '小猫走迷宫', '用方向键控制小猫走出迷宫，学习侦测与条件判断。', JSON.stringify(demoScratch), '', 1, 42, iso(2026, 9, 12), iso(2026, 9, 12));
-  insProject.run(4, 'python', '彩色螺旋线', '用 turtle 画出会变色的螺旋，练习循环与列表。', JSON.stringify({ code: demoPython }), '', 1, 31, iso(2026, 9, 15), iso(2026, 9, 15));
-  insProject.run(3, 'python', '猜数字小游戏', '随机数 + while 循环 + 输入输出。', JSON.stringify({ code: 'import random\n\nsecret = random.randint(1, 100)\nfor i in range(1, 8):\n    guess = int(input("猜一个 1-100 的数字："))\n    if guess == secret:\n        print(f"猜对了！你用了 {i} 次")\n        break\n    print("大了一点" if guess > secret else "小了一点")\nelse:\n    print(f"没猜中，答案是 {secret}")\n' }), '', 0, 8, iso(2026, 10, 2), iso(2026, 10, 2));
+  const proj1 = Number(
+    insProject.run(studentId, 'scratch', '小猫走迷宫', '用方向键控制小猫走出迷宫，学习侦测与条件判断。', JSON.stringify(demoScratch), '', 1, 42, iso(2026, 9, 12), iso(2026, 9, 12)).lastInsertRowid
+  );
+  insProject.run(student2Id, 'python', '彩色螺旋线', '用 turtle 画出会变色的螺旋，练习循环与列表。', JSON.stringify({ code: demoPython }), '', 1, 31, iso(2026, 9, 15), iso(2026, 9, 15));
+  const proj3 = Number(
+    insProject.run(studentId, 'python', '猜数字小游戏', '随机数 + 循环 + 条件判断（服务端不接键盘输入，演示用规律猜数）。', JSON.stringify({ code: guessGame }), '', 0, 8, iso(2026, 10, 2), iso(2026, 10, 2)).lastInsertRowid
+  );
 
   db.prepare(
     'INSERT INTO assignments (teacher_id,class_id,title,description,type,due_at,starter,created_at) VALUES (?,?,?,?,?,?,?,?)'
   ).run(
-    2,
+    teacherId,
     classId,
     '第 3 课 · 让角色动起来',
     `## 本课目标
@@ -304,7 +332,7 @@ print("画完啦！一共 60 条边")
   db.prepare(
     'INSERT INTO assignments (teacher_id,class_id,title,description,type,due_at,starter,created_at) VALUES (?,?,?,?,?,?,?,?)'
   ).run(
-    2,
+    teacherId,
     classId,
     '第 4 课 · 用 turtle 画五角星',
     `## 任务
@@ -324,14 +352,19 @@ print("画完啦！一共 60 条边")
     iso(2026, 10, 12)
   );
 
-  db.prepare("INSERT INTO comments (project_id,user_id,content,created_at) VALUES (?,?,?,?)").run(1, 4, '小猫好可爱，我照着做了一个！', iso(2026, 9, 20));
-  db.prepare("INSERT INTO likes (user_id,project_id,created_at) VALUES (?,?,?)").run(4, 1, iso(2026, 9, 20));
-  db.prepare("INSERT INTO likes (user_id,project_id,created_at) VALUES (?,?,?)").run(3, 2, iso(2026, 9, 21));
+  db.prepare('INSERT INTO comments (project_id,user_id,content,created_at) VALUES (?,?,?,?)').run(proj1, student2Id, '小猫好可爱，我照着做了一个！', iso(2026, 9, 20));
+  db.prepare('INSERT INTO likes (user_id,project_id,created_at) VALUES (?,?,?)').run(student2Id, proj1, iso(2026, 9, 20));
+  db.prepare('INSERT INTO likes (user_id,project_id,created_at) VALUES (?,?,?)').run(studentId, 2, iso(2026, 9, 21));
 
-  db.prepare("INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO NOTHING").run('site_name', 'CodeCamp 少儿编程学堂');
-  db.prepare("INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO NOTHING").run('site_slogan', '让每个孩子都能创造自己的作品');
-  db.prepare("INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO NOTHING").run('allow_register', '1');
-  db.prepare("INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO NOTHING").run('pip_index', process.env.PIP_INDEX || 'https://mirrors.aliyun.com/pypi/simple');
+  const setting = db.prepare('INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO NOTHING');
+  setting.run('site_name', 'CodeCamp 少儿编程学堂');
+  setting.run('site_slogan', '让每个孩子都能创造自己的作品');
+  setting.run('allow_register', '1');
+  // 演示账号按钮：默认开（这是教学演示项目），正式站点请在后台关掉
+  setting.run('demo_accounts', '1');
+  // 学生默认不允许自行装第三方库（pip install 等于可执行任意代码）
+  setting.run('allow_pip', '0');
+  setting.run('pip_index', process.env.PIP_INDEX || 'https://mirrors.aliyun.com/pypi/simple');
 }
 
 seed();

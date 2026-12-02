@@ -125,11 +125,11 @@ export async function mountAssignmentBrief({ projectId, variant = 'scratch', onS
         const ok = await onSave();
         if (ok === false) throw new Error('保存失败，请稍后再提交');
       }
-      await api(`/assignments/${assignmentId}/submit`, { method: 'POST', body: { projectId: Number(projectId) } });
+      const res = await api(`/assignments/${assignmentId}/submit`, { method: 'POST', body: { projectId: Number(projectId) } });
       statusEl.className = 'pill green';
       statusEl.textContent = '已提交';
       submitBtn.textContent = '重新提交';
-      toast('太棒了，作业已提交！老师可以批改啦', 'ok');
+      toast(res && res.late ? '已提交（已过截止时间，老师会看到逾期标记）' : '太棒了，作业已提交！老师可以批改啦', 'ok');
     } catch (e) {
       submitBtn.textContent = label;
       toast(e.message, 'err');

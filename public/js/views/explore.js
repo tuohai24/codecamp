@@ -56,12 +56,18 @@ export async function render(root, { query, signal }) {
     moreBtn.textContent = `继续沿地图发现（${offset} / ${total}）`;
   }
 
+  // restore:false —— load() 会把按钮文案更新成新的分页计数，不能被 withPending 还原成旧值
   moreBtn.addEventListener('click', () => withPending(moreBtn, async () => {
     try { await load(); } catch (e) { if (e.name !== 'AbortError') toast(e.message, 'err'); }
-  }, '正在寻找…'));
+  }, '正在寻找…', { restore: false }));
   root.querySelectorAll('#type-filter button').forEach((b) => b.addEventListener('click', () => {
-    const t = b.dataset.type;
-    location.hash = `#/explore${t ? '?type=' + t : ''}${q ? (t ? '&' : '?') + 'q=' + encodeURIComponent(q) : ''}`;
+    // 切换类型时保留搜索词和排序，否则用户刚选的「最多脚印」会被悄悄重置
+    const p = new URLSearchParams();
+    if (b.dataset.type) p.set('type', b.dataset.type);
+    if (q) p.set('q', q);
+    if (sort && sort !== 'new') p.set('sort', sort);
+    const qs = p.toString();
+    location.hash = `#/explore${qs ? '?' + qs : ''}`;
   }));
   root.querySelectorAll('#sort-filter button').forEach((b) => b.addEventListener('click', () => {
     const p = new URLSearchParams();

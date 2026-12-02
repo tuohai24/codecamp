@@ -1,13 +1,17 @@
 const api = require('../../utils/api');
 const auth = require('../../utils/auth');
-const { APP_VERSION, BASE_URL } = require('../../utils/config');
+const { APP_VERSION, BASE_URL, isConfigured } = require('../../utils/config');
 const { getBase, setBase } = require('../../utils/request');
+
+/** 去掉首尾空白和结尾多余的 / */
+const normalizeBase = (v) => String(v || '').trim().replace(/\/+$/, '');
 
 Page({
   data: {
     appVersion: APP_VERSION,
     server: '',
     base: '',
+    configured: false,
     siteName: '',
     allowRegister: false,
     editing: false,
@@ -21,8 +25,10 @@ Page({
 
   async load() {
     const user = auth.current();
+    const base = getBase();
     this.setData({
-      base: getBase(),
+      base,
+      configured: isConfigured(base),
       wxBound: !!(user && user.wxBound),
     });
     try {
@@ -32,7 +38,10 @@ Page({
         siteName: (s && s.name) || '',
         allowRegister: !!(s && s.allowRegister),
       });
-    } catch (e) {}
+    } catch (e) {
+      // 地址没配置好时拿不到站点信息，保持默认文案即可
+      this.setData({ server: '-' });
+    }
   },
 
   openEdit() {
@@ -45,14 +54,31 @@ Page({
     this.setData({ baseInput: e.detail.value });
   },
   saveBase() {
-    const v = String(this.data.baseInput || '').trim();
-    if (v && !/^https?:\/\//.test(v)) {
-      wx.showToast({ title: '需要以 http(s):// 开头', icon: 'none' });
+    const raw = String(this.data.baseInput || '').trim();
+    // 清空 = 恢复 config.js 里的默认地址
+    if (!raw) {
+      setBase('');
+      wx.showToast({ title: '已恢复默认地址', icon: 'success' });
+      this.setData({ editing: false, base: getBase(), configured: isConfigured(getBase()) });
+      this.load();
       return;
     }
-    setBase(v === BASE_URL ? '' : v);
+    const v = normalizeBase(raw);
+    if (!/^https:\/\//i.test(v)) {
+      wx.showToast({ title: '微信小程序只能用 https 且需在公众平台配置合法域名', icon: 'none', duration: 3000 });
+      return;
+    }
+    if (/example\.com/i.test(v)) {
+      wx.showToast({
+        title: '不能用 example.com 占位地址：微信小程序只能用 https 且需在公众平台配置合法域名',
+        icon: 'none',
+        duration: 3000,
+      });
+      return;
+    }
+    setBase(v === normalizeBase(BASE_URL) ? '' : v);
     wx.showToast({ title: '已切换服务器', icon: 'success' });
-    this.setData({ editing: false, base: getBase() });
+    this.setData({ editing: false, base: getBase(), configured: isConfigured(getBase()) });
     this.load();
   },
 

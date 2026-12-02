@@ -59,11 +59,30 @@ function invalidateLibrary() {
 const views = new Map(); // 'project:12' -> count
 let timer = null;
 
-function addView(kind, id) {
-  if (!id) return;
+/**
+ * @param {string} kind 'project' | 'share'
+ * @param {number} id
+ * @param {string} [dedupeKey] 同一访问者 10 分钟内只计一次（作者本人不计）
+ */
+const seenViews = new Map(); // dedupeKey -> 过期时间
+const VIEW_DEDUPE_MS = 10 * 60 * 1000;
+
+function addView(kind, id, dedupeKey) {
+  if (!id) return false;
+  if (dedupeKey) {
+    const now = Date.now();
+    const hit = seenViews.get(dedupeKey);
+    if (hit && hit > now) return false;
+    seenViews.set(dedupeKey, now + VIEW_DEDUPE_MS);
+    if (seenViews.size > 20000) {
+      for (const [k, exp] of seenViews) if (exp <= now) seenViews.delete(k);
+      if (seenViews.size > 20000) seenViews.clear();
+    }
+  }
   const key = kind + ':' + id;
   views.set(key, (views.get(key) || 0) + 1);
   if (!timer) timer = setInterval(flushViews, 5000).unref();
+  return true;
 }
 
 function flushViews() {

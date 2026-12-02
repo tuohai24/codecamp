@@ -20,7 +20,10 @@ Page({
     const app = getApp();
     try {
       await app.whenReady();
-    } catch (e) {}
+    } catch (e) {
+      // 启动数据失败不阻塞首页展示
+      console.warn('启动数据加载失败', e && e.message);
+    }
     const user = auth.current();
     const site = (app && app.globalData.site) || {};
     const s = site.stats || {};

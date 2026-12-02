@@ -10,8 +10,13 @@
  * Web 端所有功能不受影响——本地开发和未配置小程序的部署仍然可用。
  */
 
+const { HttpError } = require('./http-util');
+
 const APPID = process.env.WX_APPID || '';
 const SECRET = process.env.WX_SECRET || '';
+
+// 微信侧的「code 无效 / 已使用 / 频率限制」都是客户端问题，不该变成 500
+const CLIENT_ERRORS = new Set([40029, 40163, 40226, 45011, 40013, 40125, 41008]);
 
 const enabled = () => !!(APPID && SECRET);
 
@@ -26,7 +31,7 @@ async function fetchToken() {
   const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
   const data = await res.json().catch(() => ({}));
   if (!data.access_token) {
-    throw new Error(`获取微信 access_token 失败（${data.errcode || '?'} ${data.errmsg || '未知错误'}）`);
+    throw new HttpError(502, `获取微信 access_token 失败（${data.errmsg || '未知错误'}）`);
   }
   tokenCache = {
     token: data.access_token,
@@ -76,7 +81,9 @@ async function code2Session(code) {
   const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
   const data = await res.json().catch(() => ({}));
   if (!data.openid) {
-    throw new Error(`微信登录失败（${data.errcode || '?'} ${data.errmsg || '无效的 code'}）`);
+    const code = Number(data.errcode) || 0;
+    const message = `微信登录失败（${data.errmsg || 'code 无效或已过期，请重新进入小程序'}）`;
+    throw new HttpError(CLIENT_ERRORS.has(code) ? 400 : 502, message);
   }
   return { openid: data.openid, unionid: data.unionid || '', sessionKey: data.session_key || '' };
 }

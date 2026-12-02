@@ -11,6 +11,7 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const mirror = require('../src/scratch-mirror');
 
 const LIB_DIR = path.join(__dirname, '..', 'public', 'vendor', 'scratch-gui', 'libraries');
@@ -60,8 +61,20 @@ function collect() {
   let done = 0;
   let ok = 0;
   let skip = 0;
+  let invalid = 0;
   let bytes = 0;
   const failed = [];
+  const failedReasons = new Map();
+
+  // 素材文件名就是内容 md5：拿到内容后必须能对上，否则说明下载被劫持 / 返回了错误页
+  const md5Of = (buf) => crypto.createHash('md5').update(buf).digest('hex');
+  const expectedId = (file) => String(file).split('.')[0].toLowerCase();
+  const dropLocal = (file) => {
+    const info = mirror.normalize(file);
+    try {
+      fs.rmSync(path.join(mirror.ASSET_DIR, info ? info.name : file), { force: true });
+    } catch {}
+  };
 
   const queue = all.slice();
   const worker = async () => {
@@ -74,14 +87,30 @@ function collect() {
         continue;
       }
       let got = null;
+      let reason = '';
       for (let i = 0; i <= RETRY && !got; i++) {
-        got = await mirror.getAsset(file);
+        const res = await mirror.getAsset(file);
+        if (!res || !res.buf || !res.buf.length) {
+          reason = '下载失败';
+          continue;
+        }
+        const actual = md5Of(res.buf);
+        if (actual !== expectedId(file)) {
+          // 内容对不上文件名：丢弃（包括 mirror 刚写进缓存的副本）并计数
+          invalid++;
+          reason = `md5 不匹配（期望 ${expectedId(file)}，实际 ${actual}）`;
+          dropLocal(file);
+          continue;
+        }
+        got = res;
+        reason = '';
       }
       if (got) {
         ok++;
         bytes += got.buf.length;
       } else {
         failed.push(file);
+        failedReasons.set(file, reason || '下载失败');
       }
       done++;
       if (done % 25 === 0 || done === all.length) {
@@ -89,7 +118,7 @@ function collect() {
         const speed = done / Math.max(sec, 1);
         console.log(
           `  ${done}/${all.length}  新增 ${ok}  跳过 ${skip}  失败 ${failed.length}  ` +
-            `${(bytes / 1048576).toFixed(1)} MB  ${speed.toFixed(1)} 个/秒`
+            `校验不匹配 ${invalid}  ${(bytes / 1048576).toFixed(1)} MB  ${speed.toFixed(1)} 个/秒`
         );
       }
     }
@@ -100,12 +129,17 @@ function collect() {
   if (failed.length) {
     fs.writeFileSync(path.join(mirror.ASSET_DIR, '_failed.txt'), failed.join('\n'));
     console.log(`\n[镜像] 失败 ${failed.length} 个，已写入 _failed.txt，可稍后重跑本脚本补齐`);
+    failed.slice(0, 10).forEach((f) => console.log(`  · ${f}：${failedReasons.get(f)}`));
+    if (failed.length > 10) console.log(`  · … 另有 ${failed.length - 10} 个（详见 _failed.txt）`);
   }
   const st = mirror.stat();
+  const succeed = ok + skip;
   console.log(
-    `\n[镜像] 完成：新增 ${ok}，跳过 ${skip}，失败 ${failed.length}，` +
+    `\n[镜像] 完成：成功 ${succeed}（新增 ${ok}，跳过 ${skip}），失败 ${failed.length}，` +
+      `其中 md5 校验不匹配 ${invalid} 次；` +
       `共 ${st.files} 个 / ${(st.bytes / 1048576).toFixed(1)} MB，耗时 ${((Date.now() - t0) / 1000).toFixed(0)}s`
   );
+  if (failed.length) process.exitCode = 1;
 })().catch((e) => {
   console.error('[镜像] 出错：', e);
   process.exit(1);

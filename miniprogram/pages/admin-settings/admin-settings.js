@@ -1,5 +1,6 @@
 const api = require('../../utils/api');
 const auth = require('../../utils/auth');
+const { showError } = require('../../utils/request');
 
 Page({
   data: {
@@ -38,6 +39,8 @@ Page({
         },
       });
     } catch (e) {
+      // 读取失败时保持空表单，请求层已提示具体原因
+      console.warn('站点设置读取失败', e && e.message);
     } finally {
       this.setData({ loading: false });
     }
@@ -65,6 +68,7 @@ Page({
       wx.showToast({ title: '已保存', icon: 'success' });
       setTimeout(() => wx.navigateBack(), 600);
     } catch (e) {
+      showError(e && e.message, '保存失败');
     } finally {
       this.setData({ saving: false });
     }

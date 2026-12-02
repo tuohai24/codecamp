@@ -50,7 +50,10 @@ Page({
       if (this.data.needBind) {
         try {
           await auth.bindWechat(username, password);
-        } catch (e) {}
+        } catch (e) {
+          // 绑定失败不影响本次登录，用户可在「关于」页查看绑定状态
+          console.warn('微信绑定失败', e && e.message);
+        }
       }
       wx.showToast({ title: mode === 'login' ? '登录成功' : '注册成功', icon: 'success' });
       setTimeout(() => this.back(), 600);

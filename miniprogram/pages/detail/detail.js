@@ -1,6 +1,8 @@
 const api = require('../../utils/api');
 const auth = require('../../utils/auth');
 const { imgUrl, timeAgo, num, typeName, initial } = require('../../utils/format');
+const { showError } = require('../../utils/request');
+const imageCache = require('../../utils/image-cache');
 const h5 = require('../../utils/h5');
 
 Page({
@@ -30,6 +32,8 @@ Page({
   },
 
   onLoad(query) {
+    this._images = imageCache.createScope('detail');
+    this._unloaded = false;
     this.setData({ id: Number(query.id || 0) });
     this.load();
   },
@@ -39,6 +43,12 @@ Page({
     if (this.data.p && this.data.p.type === 'python' && !this.data.running) {
       setTimeout(() => this.load(true), 300);
     }
+  },
+
+  onUnload() {
+    this._unloaded = true;
+    // 运行结果图片是本地临时文件，页面卸载就删掉，避免占满 10MB 用户目录
+    if (this._images) this._images.clear();
   },
 
   onPullDownRefresh() {
@@ -72,6 +82,7 @@ Page({
       });
       this.loadComments();
     } catch (e) {
+      // 请求层已经提示过具体原因，这里只需要回退到空状态
       this.setData({ p: null });
     } finally {
       this.setData({ loading: false });
@@ -91,7 +102,10 @@ Page({
           canDelete: c.uid === myId || this.data.canManage,
         })),
       });
-    } catch (e) {}
+    } catch (e) {
+      // 评论是静默接口，失败时不打扰浏览；保留已有评论列表
+      console.warn('评论加载失败', e && e.message);
+    }
   },
 
   async toggleLike() {
@@ -99,7 +113,9 @@ Page({
     try {
       const res = await api.like(this.data.id);
       this.setData({ liked: !!res.liked, likes: res.likes });
-    } catch (e) {}
+    } catch (e) {
+      showError(e && e.message, '点赞失败');
+    }
   },
 
   onCommentInput(e) {
@@ -117,6 +133,7 @@ Page({
       await this.loadComments();
       wx.showToast({ title: '已发布', icon: 'success' });
     } catch (e) {
+      showError(e && e.message, '评论失败');
     } finally {
       this.setData({ sending: false });
     }
@@ -132,7 +149,9 @@ Page({
         try {
           await api.deleteComment(cid);
           this.loadComments();
-        } catch (err) {}
+        } catch (err) {
+          showError(err && err.message, '删除失败');
+        }
       },
     });
   },
@@ -148,14 +167,18 @@ Page({
       return;
     }
     this.setData({ running: true, runResult: null, runImages: [] });
+    if (this._images) this._images.reset();
     try {
       const res = await api.runPython(this.data.code);
-      const images = (res.images || []).map((img) => 'data:' + img.mime + ';base64,' + img.data);
-      this.setData({ runResult: res, runImages: images });
+      // 图片先落成本地临时文件：dataURL 直接 setData 超过 1MB 会静默失踪
+      const images = this._images ? await this._images.save(res.images || []) : [];
+      if (!this._unloaded) this.setData({ runResult: res, runImages: images });
     } catch (e) {
-      this.setData({ runResult: { ok: false, stdout: '', stderr: e.message || '运行失败', ms: 0 } });
+      if (!this._unloaded) {
+        this.setData({ runResult: { ok: false, stdout: '', stderr: e.message || '运行失败', ms: 0 } });
+      }
     } finally {
-      this.setData({ running: false });
+      if (!this._unloaded) this.setData({ running: false });
     }
   },
 
@@ -191,7 +214,9 @@ Page({
       await api.updateProject(p.id, { published: next ? 1 : 0 });
       wx.showToast({ title: next ? '已发布到广场' : '已取消发布', icon: 'success' });
       this.load(true);
-    } catch (e) {}
+    } catch (e) {
+      showError(e && e.message, '操作失败');
+    }
   },
 
   remove() {
@@ -207,7 +232,9 @@ Page({
           await api.deleteProject(p.id);
           wx.showToast({ title: '已删除', icon: 'success' });
           setTimeout(() => wx.navigateBack(), 500);
-        } catch (e) {}
+        } catch (e) {
+          showError(e && e.message, '删除失败');
+        }
       },
     });
   },
