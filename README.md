@@ -4,6 +4,33 @@
 
 原项目是 Spring Boot + Vue(jeecg-boot) + MySQL + Redis + 七牛云的重型部署，本地跑起来成本高；本项目目标是把核心闭环做成 **clone 下来一条命令就能跑**。
 
+<p>
+  <a href="https://github.com/tuohai24/codecamp/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/tuohai24/codecamp/actions/workflows/ci.yml/badge.svg"></a>
+  <img alt="Node" src="https://img.shields.io/badge/node-%E2%89%A522.5-3c873a">
+  <img alt="Dependencies" src="https://img.shields.io/badge/runtime%20deps-0-brightgreen">
+  <img alt="License" src="https://img.shields.io/badge/license-MIT-blue">
+</p>
+
+## 界面预览
+
+<p align="center">
+  <img src="docs/screenshots/01-home.png" alt="营地首页：探险地图式导航" width="100%" />
+</p>
+
+| 作品地图 | 作品详情（Scratch 播放器） |
+| --- | --- |
+| ![](docs/screenshots/02-explore.png) | ![](docs/screenshots/03-project-scratch.png) |
+| **学生后台** | **教师工作台** |
+| ![](docs/screenshots/04-student-dashboard.png) | ![](docs/screenshots/05-teacher-dashboard.png) |
+| **管理后台** | **Python 创作（真实执行 + turtle 绘图）** |
+| ![](docs/screenshots/06-admin-dashboard.png) | ![](docs/screenshots/07-studio-python.png) |
+| **Scratch 创作（官方 GUI 内嵌）** | **作品分享页** |
+| ![](docs/screenshots/08-studio-scratch.png) | ![](docs/screenshots/09-share.png) |
+| **登录（演示账号入口可在后台关闭）** | **手机端首页** |
+| ![](docs/screenshots/11-login.png) | <img src="docs/screenshots/10-mobile-home.png" width="240" alt="手机端首页" /> |
+
+<sub>截图由无头 Chromium 对本仓库自带的演示数据实拍（桌面 1440×900，手机 390×844）；想复现只要 `node server.js` 后打开同样的页面。</sub>
+
 ## 本次升级：纸上编程探险
 
 - 全站视觉重塑为「纸质编程探险地图 + 实体积木工坊」，面向 6–9 岁，保留全部路由和业务功能。
@@ -464,6 +491,9 @@ sudo systemctl daemon-reload && sudo systemctl enable --now codecamp
 ## 目录结构
 
 ```
+.github/workflows/ci.yml   CI：Node 22/24 语法检查 + npm test
+tests/                     node:test 测试（http / save-queue / security）
+docs/screenshots/          README 里的界面截图（可随时重新生成）
 install.sh                 一键安装 / 更新 / 卸载（Linux、macOS、Windows Git Bash），缺依赖会询问后自动安装
 install.ps1                同上，Windows PowerShell 版
 scripts/setup.js           安装器实现（install / update / uninstall / start / stop / status / logs / passwd）
@@ -473,7 +503,8 @@ src/db.js                  建表 + 索引 + 迁移 + 演示数据（WAL 调优�
 src/api.js                 全部 REST 接口
 src/http-util.js           路由分桶、JSON/静态文件响应、ETag/304、gzip 缓存
 src/cache.js               进程内缓存（用户/站点/素材库）+ 浏览量批量落库
-src/auth.js                口令哈希 / Token 签发校验
+src/auth.js                口令哈希 / Token 签发校验 / 密钥自动生成 / 令牌版本号
+src/rate-limit.js          内存限流（登录、注册、评论、运行、装包等）
 src/python-runner.js       venv 管理、代码执行、pip 安装、产物收集
 src/seed-assets.js         内置角色 / 背景 SVG 写入素材库
 src/wx.js                  微信小程序服务端能力：code2session、access_token 缓存、msgSecCheck
@@ -491,6 +522,7 @@ public/                    前端（index.html 为 SPA 外壳）
   js/views/admin.js        管理员后台（7 个标签页，含系统状态）
   js/views/teacher.js      教师后台（总览 / 布置 / 批改 / 班级）
   js/views/me.js           学生后台（总览 / 作品 / 作业 / 成绩 / 设置）
+  js/save-queue.js         单飞保存队列（force 强制写盘、脏标记、尾随保存）
   js/studio/scratch.js     外壳逻辑：登录校验、保存、发布、自动保存
   js/studio/assignment-brief.js  创作页的作业要求浮层（仅作业入口渲染）
   js/scratch/player.js     社区作品播放器（按需加载官方内核）
@@ -622,6 +654,23 @@ POST /api/python/run                     GET/POST /api/python/packages   # 运�
 ```
 
 ---
+
+## 版本与更新日志
+
+### v1.3.1 · 安全与稳定性专项
+
+不发新功能，集中修掉外部评审发现的 **4 个 P0 / 8 个 P1 / 全部 P2** 问题（提交 [`b79a81c`](https://github.com/tuohai24/codecamp/commit/b79a81c)）
+
+- **令牌**：去掉内置默认密钥（`APP_SECRET` → `data/.app-secret` → 临时密钥）；新增 `token_epoch`，退出登录 / 改密即时吊销旧令牌；7 天滑动续期。
+- **Python**：子进程只拿白名单环境变量（不再泄露 `APP_SECRET` / `WX_SECRET`）、POSIX `ulimit`、进程组整组回收、全局并发 + 排队、pip 串行且默认仅教师可用。
+- **权限**：教师只能看到本班学生、只能给自己班布置作业；删除用户 / 班级 / 作品级联清理，不再留下孤儿数据。
+- **编辑器**：Scratch 宿主页只接受同源父窗口消息；加载失败不再假 `ready`；点「保存」强制向编辑器取一次工程，避免提示已保存却没写盘。
+- **接口**：请求体超限返回 413（不再直接断连接）；全站限流与安全响应头；LIKE 转义与分页；分享链接可停用；浏览量作者不计、同访客去重。
+- **小程序**：域名校验、web-view 二次解码白屏、图片不再塞 `setData`、编辑页防丢稿、错误提示不再被吞。
+- **安装器**：自动生成 `.env` 与随机密钥；`rm -rf` 前路径校验；不再对运行中实例 `git pull`；新增 `service` 子命令（systemd / nssm）。
+- **工程**：测试 10 → 22 项（新增 [`tests/security.test.mjs`](tests/security.test.mjs)），新增 GitHub Actions CI。
+
+升级提示：签名密钥换了来源，**升级后已登录用户需要重新登录一次**；`data/`、`.env` 不会被覆盖，`./install.sh update` 会自动补齐 `.env`。
 
 ## 与原项目的差异
 
